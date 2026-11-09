@@ -36,7 +36,78 @@ fn take_launch_paths(state: State<LaunchPaths>) -> Vec<String> {
     std::mem::take(&mut *state.0.lock().unwrap())
 }
 
+/// Release builds on Windows: if the exe is not running from the app folder
+/// (`%LOCALAPPDATA%\OPM PDF Editor`), copy it there and relaunch from the copy. Running a newer exe
+/// from anywhere is therefore the whole update procedure. Never blocks startup: on any failure the
+/// app just keeps running from where it is.
+#[cfg(windows)]
+fn self_install() {
+    use std::{env, fs, process::Command};
+
+    if cfg!(debug_assertions)
+        || env::var_os("OPM_NO_SELF_INSTALL").is_some()
+        || env::var_os("OPM_SELF_INSTALLED").is_some()
+    {
+        return;
+    }
+    let (Some(base), Ok(source)) = (env::var_os("LOCALAPPDATA"), env::current_exe()) else {
+        return;
+    };
+    let Some(name) = source.file_name() else { return };
+    let dir = PathBuf::from(base).join("OPM PDF Editor");
+    let target = dir.join(name);
+
+    if let (Ok(a), Ok(b)) = (fs::canonicalize(&source), fs::canonicalize(&target)) {
+        if a == b {
+            return; // already running from the app folder
+        }
+    }
+
+    let install = || -> std::io::Result<()> {
+        fs::create_dir_all(&dir)?;
+        let same = match (fs::metadata(&source), fs::metadata(&target)) {
+            (Ok(s), Ok(t)) => s.len() == t.len() && s.modified().ok() == t.modified().ok(),
+            _ => false,
+        };
+        if same {
+            return Ok(());
+        }
+        let new = target.with_extension("exe.new");
+        let old = target.with_extension("exe.old");
+        fs::copy(&source, &new)?;
+        if target.exists() {
+            // A running exe cannot be overwritten or deleted, but it can be renamed.
+            let _ = fs::remove_file(&old);
+            fs::rename(&target, &old)?;
+        }
+        fs::rename(&new, &target)?;
+        // Keep the source's mtime so the "same file" check above holds on the next launch.
+        if let Ok(modified) = fs::metadata(&source).and_then(|m| m.modified()) {
+            if let Ok(f) = fs::OpenOptions::new().write(true).open(&target) {
+                let _ = f.set_modified(modified);
+            }
+        }
+        Ok(())
+    };
+    if install().is_err() {
+        return;
+    }
+
+    let mut cmd = Command::new(&target);
+    cmd.args(env::args().skip(1)).env("OPM_SELF_INSTALLED", "1");
+    if let Ok(cwd) = env::current_dir() {
+        cmd.current_dir(cwd);
+    }
+    if cmd.spawn().is_ok() {
+        std::process::exit(0);
+    }
+}
+
+#[cfg(not(windows))]
+fn self_install() {}
+
 fn main() {
+    self_install();
     tauri::Builder::default()
         // Must be the first plugin. A second launch (e.g. double-clicking another PDF) hands its
         // command line to the running window instead of starting a new process.
