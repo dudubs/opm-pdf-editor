@@ -12,7 +12,7 @@ import { viewerConfig } from "./pdfium-config";
 import { initTablet } from "./pdfium-tablet";
 import { createToolbar, toolbarIcons } from "./pdfium-toolbar";
 import { attachPrefs } from "./pdfium-prefs";
-import { initSettings, isAutosaveEnabled, openSettings } from "./pdfium-settings";
+import { autosaveOnClose, autosaveOnPage, autosaveTarget, initSettings, openSettings, recoveryMode } from "./pdfium-settings";
 import { storage } from "./storage";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -36,6 +36,12 @@ let viewer: any;
 let currentId: string | null = null;
 let dirty = false;
 let busy = false;
+/** Edits made since the last autosave (desktop). Separate from `dirty`: autosaving to temp / a sidecar leaves the file itself unsaved. */
+let needsAutosave = false;
+/** Bumped on every edit, so an autosave that was running while the user kept drawing doesn't mark those edits as saved. */
+let editVersion = 0;
+let autosaving = false;
+let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
 
 // ---------- chrome: status, title, buttons ----------
 
@@ -44,9 +50,9 @@ function setStatus(text: string, isError = false) {
   statusEl.classList.toggle("error", isError);
 }
 
-function flashStatus(text: string) {
+function flashStatus(text: string, ms = 2000) {
   setStatus(text);
-  setTimeout(() => statusEl.textContent === text && setStatus(""), 2000);
+  setTimeout(() => statusEl.textContent === text && setStatus(""), ms);
 }
 
 function refreshChrome() {
@@ -72,20 +78,23 @@ async function waitIdle(timeoutMs = 10000) {
 
 /**
  * Called before unsaved edits would be lost (closing the window, opening another file). Desktop with
- * autosave on: writes them to the open file and carries on silently; if that fails (or autosave is off)
- * the user is asked whether to discard them. Resolves true when it is fine to go on.
+ * autosave-on-close: writes them to the open file and carries on silently; if that fails (or it is off)
+ * the user is asked whether to discard them (which also deletes the autosave copy). Resolves true when it
+ * is fine to go on.
  */
 async function confirmDiscard(): Promise<boolean> {
   if (!dirty) return true;
   let message = "Discard unsaved changes?";
   if (desktop) {
-    if (isAutosaveEnabled()) {
+    if (autosaveOnClose()) {
       await waitIdle();
       if (!dirty || (await save())) return true;
       message = "Could not save the changes automatically. Discard them?";
     }
     const { ask } = await import("@tauri-apps/plugin-dialog");
-    return ask(message, { title: "PDF Editor", kind: "warning" });
+    const discard = await ask(message, { title: "PDF Editor", kind: "warning" });
+    if (discard && currentId) await desktop.clearRecovery(currentId).catch(() => {});
+    return discard;
   }
   return confirm("Discard unsaved changes?");
 }
@@ -113,14 +122,62 @@ async function watchChanges(v: any) {
   if (viewer !== v) return;
   const ann = reg.getPlugin("annotation")?.provides?.();
   ann?.onAnnotationEvent?.((e: any) => {
-    if (viewer === v && e.type !== "loaded") setDirty(true);
+    if (viewer !== v || e.type === "loaded") return;
+    editVersion++;
+    needsAutosave = true;
+    setDirty(true);
   });
+  // Moving from page to page is the autosave moment: whatever was edited on the page being left is written out.
+  const scroll = reg.getPlugin("scroll")?.provides?.();
+  scroll?.onPageChange?.(() => {
+    if (viewer === v && needsAutosave && autosaveOnPage()) scheduleAutosave();
+  });
+}
+
+// ---------- autosave ----------
+
+function scheduleAutosave(delay = 500) {
+  if (!desktop) return;
+  clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(() => void autosaveNow(), delay);
+}
+
+/**
+ * Writes the current state to the autosave target (temp folder / sidecar / the file). Quiet and non-blocking:
+ * it never takes the `busy` lock, so the UI stays usable; a failure is shown but loses nothing.
+ */
+async function autosaveNow() {
+  if (!desktop || !viewer || !currentId || !needsAutosave || !dirty) return;
+  if (busy || autosaving) return scheduleAutosave(1000); // an open / save is running; try again shortly
+  const v = viewer;
+  const id = currentId;
+  const version = editVersion;
+  const target = autosaveTarget();
+  autosaving = true;
+  try {
+    const where = await desktop.autosave(id, await exportBytes(), target);
+    if (viewer !== v) return; // another file was opened meanwhile; its own state is what matters now
+    if (editVersion === version) {
+      needsAutosave = false;
+      if (where === "direct") setDirty(false);
+    } else {
+      scheduleAutosave(); // edited again while saving
+    }
+    flashStatus(where === target ? "Autosaved" : "Autosaved to the temp folder (folder not writable)");
+  } catch (err) {
+    console.error(err);
+    if (viewer === v) setStatus(`Autosave failed: ${errorText(err)}`, true);
+  } finally {
+    autosaving = false;
+  }
 }
 
 async function mount(id: string, bytes: Uint8Array) {
   target.replaceChildren();
   currentId = id;
   dirty = false;
+  needsAutosave = false;
+  clearTimeout(autosaveTimer);
   setStatus("");
   // No initial document: the toolbar (commands + schema) must be in place before one opens.
   const v = EmbedPDF.init({ type: "container", target, ...viewerConfig(), icons: toolbarIcons });
@@ -152,6 +209,34 @@ async function readBytes(id: string): Promise<Uint8Array> {
   return new Uint8Array(await res.arrayBuffer());
 }
 
+/**
+ * Desktop: a crash can leave an autosave copy newer than the file. Depending on the preference it is used
+ * silently, after asking, or ignored. Null means "open the file as it is".
+ */
+async function recoveredBytes(id: string): Promise<Uint8Array | null> {
+  const mode = recoveryMode();
+  if (!desktop || mode === "off") return null;
+  try {
+    if (!(await desktop.recoveryKind(id))) return null;
+    if (mode === "ask") {
+      const { ask } = await import("@tauri-apps/plugin-dialog");
+      const restore = await ask(`Unsaved edits to ${desktop.nameOf(id)} were found from a previous session. Restore them?`, {
+        title: "PDF Editor",
+        kind: "info",
+      });
+      if (!restore) {
+        await desktop.clearRecovery(id);
+        return null;
+      }
+    }
+    const bytes = await desktop.recoveryRead(id);
+    return isPdf(bytes) ? bytes : null;
+  } catch (err) {
+    console.error(err);
+    return null;
+  }
+}
+
 /** Opens a file (replacing the current one after the unsaved-changes prompt). */
 async function openFile(id: string, { confirmed = false } = {}) {
   if (busy || (!confirmed && !(await confirmDiscard()))) return;
@@ -159,11 +244,18 @@ async function openFile(id: string, { confirmed = false } = {}) {
   refreshChrome();
   setStatus(`Opening ${storage.nameOf(id)}…`);
   try {
-    const bytes = await readBytes(id);
+    let bytes = await readBytes(id);
     if (!isPdf(bytes)) throw new Error("Not a valid PDF");
     desktop?.remember(id);
+    const recovered = await recoveredBytes(id);
+    if (recovered) bytes = recovered;
     await mount(id, bytes);
     setStatus("");
+    if (recovered) {
+      // The copy on disk is already the autosave, so nothing is pending; but the file itself is not saved.
+      setDirty(true);
+      flashStatus("Recovered unsaved edits from the last session. Save to keep them.", 10000);
+    }
   } catch (err) {
     console.error(err);
     setStatus(`Could not open ${storage.nameOf(id)}: ${errorText(err)}`, true);
@@ -227,6 +319,7 @@ async function withSaving(action: (bytes: Uint8Array) => Promise<boolean>): Prom
     const saved = await action(await exportBytes());
     if (saved) {
       dirty = false;
+      needsAutosave = false;
       flashStatus("Saved");
     } else {
       setStatus("");
@@ -247,6 +340,7 @@ async function save(): Promise<boolean> {
   const id = currentId;
   return withSaving(async (bytes) => {
     await storage.write(id, bytes);
+    await desktop?.clearRecovery(id).catch(() => {}); // the file now has everything; the autosave copy is stale
     return true;
   });
 }
@@ -257,6 +351,8 @@ async function saveAs() {
   await withSaving(async (bytes) => {
     const entry = await desktop.saveAs(suggested, bytes);
     if (!entry) return false;
+    if (entry.id !== currentId) await desktop.clearRecovery(currentId!).catch(() => {}); // old file keeps its saved state
+    await desktop.clearRecovery(entry.id).catch(() => {});
     currentId = entry.id;
     return true;
   });
@@ -347,7 +443,17 @@ async function startDesktop(d: NonNullable<typeof desktop>) {
   // Files passed on the command line when the app was launched (listener first, so none are missed).
   const launched = await invoke<string[]>("take_launch_paths");
   await refreshRecents();
-  if (launched[0]) await openFile(launched[0]);
+  if (launched[0]) {
+    await openFile(launched[0]);
+  } else if (recoveryMode() !== "off") {
+    // Relaunch after a crash: reopen the (most recent) file that still has unsaved autosaved edits.
+    for (const file of await d.list()) {
+      if (await d.recoveryKind(file.id).catch(() => null)) {
+        await openFile(file.id);
+        break;
+      }
+    }
+  }
 }
 
 if (desktop) {

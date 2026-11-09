@@ -41,7 +41,20 @@ export interface DesktopStorage extends StorageBase {
   remember(path: string): FileEntry;
   /** Called with the first dropped .pdf path. */
   onDrop(cb: (path: string) => void): void;
+  /**
+   * Autosave copy of `id`: `temp` (OS temp folder), `sidecar` (`<id>.bak`) or `direct` (the file itself).
+   * Resolves to where it really went (a sidecar in a read-only folder falls back to `temp`).
+   */
+  autosave(id: string, bytes: Uint8Array, target: AutosaveKind): Promise<AutosaveKind>;
+  /** Kind of autosave copy newer than `id` (left behind by a crash), or null. */
+  recoveryKind(id: string): Promise<"temp" | "sidecar" | null>;
+  /** Bytes of that copy. */
+  recoveryRead(id: string): Promise<Uint8Array>;
+  /** Deletes any autosave copies of `id` (after a real save or an explicit discard). */
+  clearRecovery(id: string): Promise<void>;
 }
+
+export type AutosaveKind = "temp" | "sidecar" | "direct";
 
 export type Storage = WebStorage | DesktopStorage;
 
@@ -163,6 +176,25 @@ function createDesktopStorage(): DesktopStorage {
       if (!path) return null;
       await writeFile(path, bytes);
       return remember(path);
+    },
+    async autosave(id, bytes, target) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      // Raw body + headers: no JSON round trip for megabytes of PDF. Paths are percent-encoded (ASCII headers).
+      return invoke<AutosaveKind>("autosave_write", bytes, {
+        headers: { original: encodeURIComponent(id), target },
+      });
+    },
+    async recoveryKind(id) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<"temp" | "sidecar" | null>("autosave_find", { original: id });
+    },
+    async recoveryRead(id) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return new Uint8Array(await invoke<ArrayBuffer>("autosave_read", { original: id }));
+    },
+    async clearRecovery(id) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("autosave_clear", { original: id });
     },
     onDrop(cb) {
       void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>

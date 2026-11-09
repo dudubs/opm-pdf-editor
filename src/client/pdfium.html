@@ -46,7 +46,12 @@
       #settingsDialog::backdrop { background: rgba(0, 0, 0, 0.4); }
       #settingsDialog h3 { margin: 0 0 12px; font-size: 15px; }
       #settingsDialog label { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
-      #settingsDialog input[type="checkbox"] { margin-top: 3px; width: 16px; height: 16px; }
+      #settingsDialog input[type="checkbox"], #settingsDialog input[type="radio"] { margin-top: 3px; width: 16px; height: 16px; }
+      #settingsDialog fieldset { border: 0; border-top: 1px solid #8884; margin: 12px 0 0; padding: 4px 0 0;
+        display: flex; flex-direction: column; gap: 8px; }
+      #settingsDialog fieldset fieldset { margin-top: 8px; }
+      #settingsDialog fieldset[disabled] { opacity: 0.45; }
+      #settingsDialog legend { font-size: 12px; opacity: 0.7; padding: 0 6px 0 0; margin-bottom: 4px; }
       #settingsDialog small { display: block; opacity: 0.7; margin-top: 2px; }
       #settingsDialog .buttons { display: flex; justify-content: flex-end; margin-top: 14px; }
       #settingsDialog button { font: inherit; padding: 6px 16px; }
@@ -69,9 +74,37 @@
         <input type="checkbox" id="settingsAutosave" />
         <span>
           Save changes automatically
-          <small>Writes your edits back to the PDF when you close the window or open another file, without asking.</small>
+          <small>Keeps your edits safe without asking. The options below say when and where.</small>
         </span>
       </label>
+      <fieldset id="settingsAutosaveOptions">
+        <fieldset>
+        <legend>Save when</legend>
+        <label><input type="checkbox" id="settingsOnPage" /><span>Moving to another page</span></label>
+        <label><input type="checkbox" id="settingsOnClose" /><span>Closing the window or opening another file</span></label>
+        </fieldset>
+        <fieldset>
+        <legend>Save to</legend>
+        <label>
+          <input type="radio" name="autosaveTarget" value="temp" />
+          <span>Temporary folder (recommended)<small>The PDF itself changes only when you press Save.</small></span>
+        </label>
+        <label>
+          <input type="radio" name="autosaveTarget" value="sidecar" />
+          <span>Backup file next to the PDF (.pdf.bak)<small>The PDF itself changes only when you press Save.</small></span>
+        </label>
+        <label>
+          <input type="radio" name="autosaveTarget" value="direct" />
+          <span>Directly to the PDF<small>Overwrites the file each time.</small></span>
+        </label>
+        </fieldset>
+      </fieldset>
+      <fieldset id="settingsRecoveryOptions">
+        <legend>After a crash, unsaved edits</legend>
+        <label><input type="radio" name="autosaveRecovery" value="auto" /><span>Open automatically</span></label>
+        <label><input type="radio" name="autosaveRecovery" value="ask" /><span>Ask me first</span></label>
+        <label><input type="radio" name="autosaveRecovery" value="off" /><span>Ignore them</span></label>
+      </fieldset>
       <div class="buttons"><button id="settingsClose" type="button">Close</button></div>
     </dialog>
     <div id="status" role="status"></div>
