@@ -81,6 +81,14 @@ export const toolbarIcons = {
       { d: "M9 18m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0", stroke: "primary" as const },
     ],
   },
+  /** Corners pointing outwards; the button shows as active while fullscreen. */
+  opmFullscreen: {
+    viewBox: "0 0 24 24",
+    strokeWidth: 2,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    paths: [{ d: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5", stroke: "primary" as const }],
+  },
   opmMoreTools: {
     viewBox: "0 0 24 24",
     strokeWidth: 2,
@@ -104,6 +112,9 @@ export interface ToolbarHost {
   saveAs(): void;
   /** Opens the preferences dialog (desktop only). */
   settings(): void;
+  /** Toggles the window's fullscreen state (desktop only); `isFullscreen` is what the button reflects. */
+  toggleFullscreen(): void;
+  isFullscreen(): boolean;
   /** App state the buttons reflect. */
   canSave(): boolean;
   /**
@@ -239,6 +250,15 @@ export function createToolbar(host: ToolbarHost): Toolbar {
       visible: () => host.desktop,
     });
     cmd({
+      id: "opm:fullscreen",
+      label: "Fullscreen",
+      icon: "opmFullscreen",
+      description: "Fullscreen (F11); remembered for next time",
+      action: () => host.toggleFullscreen(),
+      active: () => host.isFullscreen(),
+      visible: () => host.desktop,
+    });
+    cmd({
       id: "opm:text",
       label: "Text",
       icon: "freeText",
@@ -302,6 +322,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
             btn("opm-save-as", "opm:save-as"),
             btn("opm-tablet", "opm:tablet"),
             btn("opm-settings", "opm:settings"),
+            btn("opm-fullscreen", "opm:fullscreen"),
             btn("opm-fewer", "opm:fewer-tools"),
             divider("opm-div-file"),
             ...rest,
@@ -363,7 +384,12 @@ export function createToolbar(host: ToolbarHost): Toolbar {
       spacer("opm-m-spacer"),
       group(
         "opm-m-right",
-        [btn("opm-settings", "opm:settings"), btn("opm-tablet", "opm:tablet"), btn("opm-more", "opm:more-tools", "icon-text")],
+        [
+          btn("opm-fullscreen", "opm:fullscreen"),
+          btn("opm-settings", "opm:settings"),
+          btn("opm-tablet", "opm:tablet"),
+          btn("opm-more", "opm:more-tools", "icon-text"),
+        ],
         "end",
       ),
     ];

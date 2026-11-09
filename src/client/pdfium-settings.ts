@@ -20,12 +20,14 @@ interface Settings {
   onClose: boolean;
   target: AutosaveTarget;
   recovery: RecoveryMode;
+  /** Last fullscreen state of the desktop window; restored at launch (no dialog control). */
+  fullscreen: boolean;
 }
 
 const TARGETS: AutosaveTarget[] = ["temp", "sidecar", "direct"];
 const RECOVERIES: RecoveryMode[] = ["auto", "ask", "off"];
 
-const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "temp", recovery: "auto" });
+const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "temp", recovery: "auto", fullscreen: false });
 
 /** Unknown / missing / wrongly typed keys fall back to the defaults (so old `{autosave}` data still loads). */
 function load(): Settings {
@@ -39,6 +41,7 @@ function load(): Settings {
         onClose: typeof p.onClose === "boolean" ? p.onClose : d.onClose,
         target: TARGETS.includes(p.target) ? p.target : d.target,
         recovery: RECOVERIES.includes(p.recovery) ? p.recovery : d.recovery,
+        fullscreen: typeof p.fullscreen === "boolean" ? p.fullscreen : d.fullscreen,
       };
     }
   } catch {}
@@ -53,6 +56,9 @@ export const autosaveOnClose = () => settings.autosave && settings.onClose;
 export const autosaveTarget = () => settings.target;
 /** Crash recovery needs an autosave copy to exist, so it is off with autosave (and moot for direct writes). */
 export const recoveryMode = (): RecoveryMode => (settings.autosave ? settings.recovery : "off");
+
+export const isFullscreenSaved = () => settings.fullscreen;
+export const setFullscreenSaved = (fullscreen: boolean) => update({ fullscreen });
 
 function update(patch: Partial<Settings>) {
   settings = { ...settings, ...patch };

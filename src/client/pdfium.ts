@@ -12,7 +12,16 @@ import { viewerConfig } from "./pdfium-config";
 import { initTablet } from "./pdfium-tablet";
 import { createToolbar, toolbarIcons } from "./pdfium-toolbar";
 import { attachPrefs } from "./pdfium-prefs";
-import { autosaveOnClose, autosaveOnPage, autosaveTarget, initSettings, openSettings, recoveryMode } from "./pdfium-settings";
+import {
+  autosaveOnClose,
+  autosaveOnPage,
+  autosaveTarget,
+  initSettings,
+  isFullscreenSaved,
+  openSettings,
+  recoveryMode,
+  setFullscreenSaved,
+} from "./pdfium-settings";
 import { storage } from "./storage";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -380,6 +389,21 @@ recentSelect.addEventListener("change", () => {
   recentSelect.value = "";
   if (id) void openFile(id);
 });
+/** Window fullscreen state (desktop). Changing it is remembered for the next launch; the toolbar is left as it is. */
+let fullscreen = false;
+
+async function setFullscreen(on: boolean) {
+  if (!desktop) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().setFullscreen(on);
+  fullscreen = on;
+  setFullscreenSaved(on);
+  toolbar?.refresh();
+}
+
+const toggleFullscreen = () =>
+  setFullscreen(!fullscreen).catch((err) => setStatus(`Fullscreen failed: ${errorText(err)}`, true));
+
 toolbar = createToolbar({
   tablet,
   desktop: !!desktop,
@@ -387,6 +411,8 @@ toolbar = createToolbar({
   save: () => void save(),
   saveAs: () => void saveAs(),
   settings: () => openSettings(),
+  toggleFullscreen: () => void toggleFullscreen(),
+  isFullscreen: () => fullscreen,
   canSave: () => !!currentId && dirty && !busy,
   saveState: () =>
     !dirty ? (savedSinceOpen ? "saved" : "unchanged") : desktop && !needsAutosave ? "autosaved" : "unsaved",
@@ -395,6 +421,11 @@ toolbar = createToolbar({
 });
 
 window.addEventListener("keydown", (e) => {
+  if (e.key === "F11" && desktop && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+    e.preventDefault();
+    if (!e.repeat) void toggleFullscreen();
+    return;
+  }
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
   const key = e.key.toLowerCase();
   if (key === "s") {
@@ -430,6 +461,16 @@ async function startDesktop(d: NonNullable<typeof desktop>) {
   // The window's close button (beforeunload does not fire for it): autosave when enabled, otherwise the
   // unsaved-changes prompt. The close is held while saving, then the window is destroyed explicitly.
   const win = getCurrentWindow();
+  // Restore the fullscreen state the user left the app in. The saved flag is not rewritten here (it already says so).
+  if (isFullscreenSaved()) {
+    try {
+      await win.setFullscreen(true);
+      fullscreen = true;
+      toolbar?.refresh();
+    } catch (err) {
+      console.error(err); // not worth blocking startup (recovery, launch paths) over
+    }
+  }
   let closing = false;
   await win.onCloseRequested(async (event) => {
     event.preventDefault();
