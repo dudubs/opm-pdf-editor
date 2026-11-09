@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:pdfjs": "docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v \"$PWD/vendor/pdfjs:/pdfjs\" -w /pdfjs node:24 sh -c \"npm ci --ignore-scripts --no-audit --no-fund && npx gulp dist\"",
+    "build:pdfjs": "docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v \"$PWD/vendor/pdfjs:/pdfjs\" -w /pdfjs node:24 sh -c \"npm ci --ignore-scripts --no-audit --no-fund && ./node_modules/.bin/gulp dist\"",
     "build": "bun run scripts/build.ts",
     "build:desktop": "bun run scripts/build.ts --desktop",
     "start": "bun run src/server.ts",
