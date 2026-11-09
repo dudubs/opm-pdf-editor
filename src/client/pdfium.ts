@@ -399,6 +399,7 @@ async function setFullscreen(on: boolean) {
   fullscreen = on;
   setFullscreenSaved(on);
   toolbar?.refresh();
+  emptyBar.update();
 }
 
 /** Goes through the window's close-request handler (autosave / unsaved prompt), same as the title-bar button. */
@@ -410,6 +411,34 @@ async function closeWindow() {
 
 const toggleFullscreen = () =>
   setFullscreen(!fullscreen).catch((err) => setStatus(`Fullscreen failed: ${errorText(err)}`, true));
+
+// The bar of the "No PDF open" screen (EmbedPDF's toolbar only exists once a file is mounted).
+const emptyBar = {
+  fullscreen: document.getElementById("barFullscreen") as HTMLButtonElement | null,
+  close: document.getElementById("barClose") as HTMLButtonElement | null,
+  update() {
+    this.fullscreen?.classList.toggle("active", fullscreen);
+    if (this.close) this.close.hidden = !fullscreen; // only fullscreen lacks a title-bar close button
+  },
+};
+function initEmptyBar() {
+  document.getElementById("barOpen")?.addEventListener("click", () => void pickAndOpen());
+  if (!desktop) return;
+  const icon = (key: keyof typeof toolbarIcons) =>
+    `<svg viewBox="0 0 24 24" aria-hidden="true">${toolbarIcons[key].paths.map((p) => `<path d="${p.d}"/>`).join("")}</svg>`;
+  const wire = (id: string, key: keyof typeof toolbarIcons, run: () => void) => {
+    const b = document.getElementById(id) as HTMLButtonElement | null;
+    if (!b) return;
+    b.innerHTML = icon(key);
+    b.hidden = false;
+    b.addEventListener("click", run);
+  };
+  wire("barFullscreen", "opmFullscreen", () => void toggleFullscreen());
+  wire("barSettings", "opmSettings", () => openSettings());
+  wire("barClose", "opmClose", () => void closeWindow());
+  emptyBar.update();
+}
+initEmptyBar();
 
 toolbar = createToolbar({
   tablet,
@@ -475,6 +504,7 @@ async function startDesktop(d: NonNullable<typeof desktop>) {
       await win.setFullscreen(true);
       fullscreen = true;
       toolbar?.refresh();
+      emptyBar.update();
     } catch (err) {
       console.error(err); // not worth blocking startup (recovery, launch paths) over
     }
