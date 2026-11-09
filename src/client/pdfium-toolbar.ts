@@ -89,6 +89,14 @@ export const toolbarIcons = {
     strokeLinejoin: "round" as const,
     paths: [{ d: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5", stroke: "primary" as const }],
   },
+  /** A plain X; shown only while fullscreen, where the window has no title-bar close button. */
+  opmClose: {
+    viewBox: "0 0 24 24",
+    strokeWidth: 2,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    paths: [{ d: "M6 6l12 12M18 6L6 18", stroke: "primary" as const }],
+  },
   opmMoreTools: {
     viewBox: "0 0 24 24",
     strokeWidth: 2,
@@ -115,6 +123,8 @@ export interface ToolbarHost {
   /** Toggles the window's fullscreen state (desktop only); `isFullscreen` is what the button reflects. */
   toggleFullscreen(): void;
   isFullscreen(): boolean;
+  /** Closes the window the way its own close button would (autosave / unsaved prompt first); desktop only. */
+  closeWindow(): void;
   /** App state the buttons reflect. */
   canSave(): boolean;
   /**
@@ -259,6 +269,15 @@ export function createToolbar(host: ToolbarHost): Toolbar {
       visible: () => host.desktop,
     });
     cmd({
+      id: "opm:close",
+      label: "Close",
+      icon: "opmClose",
+      description: "Close the app (autosaves or asks about unsaved changes first)",
+      action: () => host.closeWindow(),
+      // Fullscreen hides the title bar, so this is the only on-screen way out besides leaving fullscreen.
+      visible: () => host.desktop && host.isFullscreen(),
+    });
+    cmd({
       id: "opm:text",
       label: "Text",
       icon: "freeText",
@@ -347,6 +366,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
           items: [
             btn("opm-text", "opm:text"),
             ...item.items,
+            btn("opm-close", "opm:close"),
           ],
         };
       }
@@ -389,6 +409,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
           btn("opm-settings", "opm:settings"),
           btn("opm-tablet", "opm:tablet"),
           btn("opm-more", "opm:more-tools", "icon-text"),
+          btn("opm-close", "opm:close"),
         ],
         "end",
       ),

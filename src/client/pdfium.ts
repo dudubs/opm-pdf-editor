@@ -401,6 +401,13 @@ async function setFullscreen(on: boolean) {
   toolbar?.refresh();
 }
 
+/** Goes through the window's close-request handler (autosave / unsaved prompt), same as the title-bar button. */
+async function closeWindow() {
+  if (!desktop) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().close();
+}
+
 const toggleFullscreen = () =>
   setFullscreen(!fullscreen).catch((err) => setStatus(`Fullscreen failed: ${errorText(err)}`, true));
 
@@ -413,6 +420,7 @@ toolbar = createToolbar({
   settings: () => openSettings(),
   toggleFullscreen: () => void toggleFullscreen(),
   isFullscreen: () => fullscreen,
+  closeWindow: () => void closeWindow(),
   canSave: () => !!currentId && dirty && !busy,
   saveState: () =>
     !dirty ? (savedSinceOpen ? "saved" : "unchanged") : desktop && !needsAutosave ? "autosaved" : "unsaved",
