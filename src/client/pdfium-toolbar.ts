@@ -49,6 +49,19 @@ export const toolbarIcons = {
       { d: "M8 15l6-6 2 2-6 6H8z", stroke: "primary" as const },
     ],
   },
+  opmSettings: {
+    // Three sliders.
+    viewBox: "0 0 24 24",
+    strokeWidth: 2,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    paths: [
+      { d: "M4 6h4M14 6h6M4 12h10M20 12h0M4 18h2M12 18h8", stroke: "primary" as const },
+      { d: "M11 6m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0", stroke: "primary" as const },
+      { d: "M17 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0", stroke: "primary" as const },
+      { d: "M9 18m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0", stroke: "primary" as const },
+    ],
+  },
   opmMoreTools: {
     viewBox: "0 0 24 24",
     strokeWidth: 2,
@@ -70,6 +83,8 @@ export interface ToolbarHost {
   open(): void;
   save(): void;
   saveAs(): void;
+  /** Opens the preferences dialog (desktop only). */
+  settings(): void;
   /** App state the buttons reflect. */
   canSave(): boolean;
   canSaveAs(): boolean;
@@ -171,6 +186,14 @@ export function createToolbar(host: ToolbarHost): Toolbar {
       visible: () => host.desktop,
     });
     cmd({
+      id: "opm:settings",
+      label: "Preferences",
+      icon: "opmSettings",
+      description: "Preferences (Ctrl+,)",
+      action: () => host.settings(),
+      visible: () => host.desktop,
+    });
+    cmd({
       id: "opm:text",
       label: "Text",
       icon: "freeText",
@@ -233,6 +256,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
             btn("opm-save", "opm:save"),
             btn("opm-save-as", "opm:save-as"),
             btn("opm-tablet", "opm:tablet"),
+            btn("opm-settings", "opm:settings"),
             btn("opm-fewer", "opm:fewer-tools"),
             divider("opm-div-file"),
             ...rest,
@@ -294,7 +318,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
       spacer("opm-m-spacer"),
       group(
         "opm-m-right",
-        [btn("opm-tablet", "opm:tablet"), btn("opm-more", "opm:more-tools", "icon-text")],
+        [btn("opm-settings", "opm:settings"), btn("opm-tablet", "opm:tablet"), btn("opm-more", "opm:more-tools", "icon-text")],
         "end",
       ),
     ];

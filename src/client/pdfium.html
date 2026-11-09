@@ -40,6 +40,17 @@
       #textStampDialog.with-preview::backdrop { background: transparent; }
       #textStampDialog.with-preview .buttons { flex-wrap: wrap; }
       html.tablet #textStampDialog button { min-height: 40px; }
+      /* Preferences dialog (desktop). */
+      #settingsDialog { border: 1px solid #8886; border-radius: 10px; padding: 16px;
+        width: min(420px, calc(100vw - 32px)); background: Canvas; color: CanvasText; }
+      #settingsDialog::backdrop { background: rgba(0, 0, 0, 0.4); }
+      #settingsDialog h3 { margin: 0 0 12px; font-size: 15px; }
+      #settingsDialog label { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+      #settingsDialog input[type="checkbox"] { margin-top: 3px; width: 16px; height: 16px; }
+      #settingsDialog small { display: block; opacity: 0.7; margin-top: 2px; }
+      #settingsDialog .buttons { display: flex; justify-content: flex-end; margin-top: 14px; }
+      #settingsDialog button { font: inherit; padding: 6px 16px; }
+      html.tablet #settingsDialog button { min-height: 40px; }
     </style>
   </head>
   <body>
@@ -52,6 +63,17 @@
         <span>Open a file (Ctrl+O) or drop a .pdf on this window.</span>
       </div>
     </div>
+    <dialog id="settingsDialog" aria-labelledby="settingsTitle">
+      <h3 id="settingsTitle">Preferences</h3>
+      <label>
+        <input type="checkbox" id="settingsAutosave" />
+        <span>
+          Save changes automatically
+          <small>Writes your edits back to the PDF when you close the window or open another file, without asking.</small>
+        </span>
+      </label>
+      <div class="buttons"><button id="settingsClose" type="button">Close</button></div>
+    </dialog>
     <div id="status" role="status"></div>
     <script type="module" src="/assets/pdfium.js"></script>
   </body>

@@ -12,6 +12,7 @@ import { viewerConfig } from "./pdfium-config";
 import { initTablet } from "./pdfium-tablet";
 import { createToolbar, toolbarIcons } from "./pdfium-toolbar";
 import { attachPrefs } from "./pdfium-prefs";
+import { initSettings, isAutosaveEnabled, openSettings } from "./pdfium-settings";
 import { storage } from "./storage";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -63,11 +64,28 @@ function setDirty(value: boolean) {
   refreshChrome();
 }
 
+/** Waits (briefly) for a running open / save to finish. */
+async function waitIdle(timeoutMs = 10000) {
+  const until = Date.now() + timeoutMs;
+  while (busy && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+}
+
+/**
+ * Called before unsaved edits would be lost (closing the window, opening another file). Desktop with
+ * autosave on: writes them to the open file and carries on silently; if that fails (or autosave is off)
+ * the user is asked whether to discard them. Resolves true when it is fine to go on.
+ */
 async function confirmDiscard(): Promise<boolean> {
   if (!dirty) return true;
+  let message = "Discard unsaved changes?";
   if (desktop) {
+    if (isAutosaveEnabled()) {
+      await waitIdle();
+      if (!dirty || (await save())) return true;
+      message = "Could not save the changes automatically. Discard them?";
+    }
     const { ask } = await import("@tauri-apps/plugin-dialog");
-    return ask("Discard unsaved changes?", { title: "PDF Editor", kind: "warning" });
+    return ask(message, { title: "PDF Editor", kind: "warning" });
   }
   return confirm("Discard unsaved changes?");
 }
@@ -199,9 +217,9 @@ async function exportBytes(): Promise<Uint8Array> {
   return new Uint8Array(buffer);
 }
 
-/** Runs a save action with the busy/error handling shared by Save and Save As. */
-async function withSaving(action: (bytes: Uint8Array) => Promise<boolean>) {
-  if (busy || !viewer || !currentId) return;
+/** Runs a save action with the busy/error handling shared by Save and Save As. Resolves true if it was saved. */
+async function withSaving(action: (bytes: Uint8Array) => Promise<boolean>): Promise<boolean> {
+  if (busy || !viewer || !currentId) return false;
   busy = true;
   refreshChrome();
   setStatus("Saving…");
@@ -213,8 +231,10 @@ async function withSaving(action: (bytes: Uint8Array) => Promise<boolean>) {
     } else {
       setStatus("");
     }
+    return saved;
   } catch (err) {
     setStatus(`Save failed: ${errorText(err)}`, true);
+    return false;
   } finally {
     busy = false;
     refreshChrome();
@@ -222,10 +242,10 @@ async function withSaving(action: (bytes: Uint8Array) => Promise<boolean>) {
   }
 }
 
-async function save() {
-  if (!dirty || !currentId) return;
+async function save(): Promise<boolean> {
+  if (!dirty || !currentId) return false;
   const id = currentId;
-  await withSaving(async (bytes) => {
+  return withSaving(async (bytes) => {
     await storage.write(id, bytes);
     return true;
   });
@@ -261,6 +281,7 @@ toolbar = createToolbar({
   open: () => void pickAndOpen(),
   save: () => void save(),
   saveAs: () => void saveAs(),
+  settings: () => openSettings(),
   canSave: () => !!currentId && dirty && !busy,
   canSaveAs: () => !!currentId && !busy,
   busy: () => busy,
@@ -275,8 +296,12 @@ window.addEventListener("keydown", (e) => {
   } else if (key === "o") {
     e.preventDefault();
     void pickAndOpen();
+  } else if (key === "," && desktop) {
+    e.preventDefault();
+    openSettings();
   }
 });
+initSettings();
 window.addEventListener("beforeunload", (e) => {
   if (dirty) e.preventDefault();
 });
@@ -295,9 +320,24 @@ async function startDesktop(d: NonNullable<typeof desktop>) {
   const { listen } = await import("@tauri-apps/api/event");
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
 
-  // The window's close button: same unsaved-changes prompt (beforeunload does not fire for it).
-  await getCurrentWindow().onCloseRequested(async (event) => {
-    if (!(await confirmDiscard())) event.preventDefault();
+  // The window's close button (beforeunload does not fire for it): autosave when enabled, otherwise the
+  // unsaved-changes prompt. The close is held while saving, then the window is destroyed explicitly.
+  const win = getCurrentWindow();
+  let closing = false;
+  await win.onCloseRequested(async (event) => {
+    event.preventDefault();
+    if (closing) return;
+    closing = true;
+    try {
+      if (await confirmDiscard()) {
+        dirty = false; // nothing left to protect; skip any further prompt
+        await win.destroy();
+        return;
+      }
+    } catch (err) {
+      console.error(err);
+    }
+    closing = false;
   });
   // "Open with" / double-click on a second file while the app runs (the Rust shell is single-instance).
   await listen<string[]>("open-paths", ({ payload }) => {
