@@ -38,6 +38,8 @@ let dirty = false;
 let busy = false;
 /** Edits made since the last autosave (desktop). Separate from `dirty`: autosaving to temp / a sidecar leaves the file itself unsaved. */
 let needsAutosave = false;
+/** The file has been written since it was opened (and not edited since): the Save button says "Saved" rather than "Unchanged". */
+let savedSinceOpen = false;
 /** Bumped on every edit, so an autosave that was running while the user kept drawing doesn't mark those edits as saved. */
 let editVersion = 0;
 let autosaving = false;
@@ -125,6 +127,7 @@ async function watchChanges(v: any) {
     if (viewer !== v || e.type === "loaded") return;
     editVersion++;
     needsAutosave = true;
+    savedSinceOpen = false;
     setDirty(true);
   });
   // Moving from page to page is the autosave moment: whatever was edited on the page being left is written out.
@@ -159,7 +162,11 @@ async function autosaveNow() {
     if (viewer !== v) return; // another file was opened meanwhile; its own state is what matters now
     if (editVersion === version) {
       needsAutosave = false;
-      if (where === "direct") setDirty(false);
+      if (where === "direct") {
+        dirty = false;
+        savedSinceOpen = true;
+      }
+      refreshChrome(); // the Save button's colour follows
     } else {
       scheduleAutosave(); // edited again while saving
     }
@@ -177,6 +184,7 @@ async function mount(id: string, bytes: Uint8Array) {
   currentId = id;
   dirty = false;
   needsAutosave = false;
+  savedSinceOpen = false;
   clearTimeout(autosaveTimer);
   setStatus("");
   // No initial document: the toolbar (commands + schema) must be in place before one opens.
@@ -320,6 +328,7 @@ async function withSaving(action: (bytes: Uint8Array) => Promise<boolean>): Prom
     if (saved) {
       dirty = false;
       needsAutosave = false;
+      savedSinceOpen = true;
       flashStatus("Saved");
     } else {
       setStatus("");
@@ -379,6 +388,8 @@ toolbar = createToolbar({
   saveAs: () => void saveAs(),
   settings: () => openSettings(),
   canSave: () => !!currentId && dirty && !busy,
+  saveState: () =>
+    !dirty ? (savedSinceOpen ? "saved" : "unchanged") : desktop && !needsAutosave ? "autosaved" : "unsaved",
   canSaveAs: () => !!currentId && !busy,
   busy: () => busy,
 });

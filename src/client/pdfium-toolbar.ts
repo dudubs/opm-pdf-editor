@@ -37,7 +37,26 @@ function saveLevel(level: Level) {
 }
 
 /** Custom icons (merged into EmbedPDF's `icons` config). */
+const FLOPPY = [
+  { d: "M6 4h10l4 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z", stroke: "primary" as const },
+  { d: "M8 4v4h7V4", stroke: "primary" as const },
+];
+const saveIcon = (...extra: { d: string; stroke?: "primary"; fill?: "primary" }[]) => ({
+  viewBox: "0 0 24 24",
+  strokeWidth: 2,
+  strokeLinecap: "round" as const,
+  strokeLinejoin: "round" as const,
+  paths: [...FLOPPY, ...extra],
+});
+
+/** Save button states: the shape differs as well as the colour, so it never relies on colour alone. */
 export const toolbarIcons = {
+  /** Everything is in the file: floppy with a check. */
+  opmSaved: saveIcon({ d: "M9.5 15l2 2l3.5-4", stroke: "primary" }),
+  /** Unsaved, but safe in the autosave copy: floppy with a hollow dot. */
+  opmAutosaved: saveIcon({ d: "M12 15m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0", stroke: "primary" }),
+  /** Unsaved, nothing written anywhere yet: floppy with a solid dot. */
+  opmUnsaved: saveIcon({ d: "M12 15m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0", stroke: "primary", fill: "primary" }),
   opmTablet: {
     // A tablet with a pen stroke across it.
     viewBox: "0 0 24 24",
@@ -87,6 +106,11 @@ export interface ToolbarHost {
   settings(): void;
   /** App state the buttons reflect. */
   canSave(): boolean;
+  /**
+   * `unchanged`: nothing edited since opening · `saved`: edits written to the file · `autosaved`: unsaved, but
+   * copied to the autosave file · `unsaved`: edits exist only in memory.
+   */
+  saveState(): "unchanged" | "saved" | "autosaved" | "unsaved";
   canSaveAs(): boolean;
   busy(): boolean;
 }
@@ -138,6 +162,14 @@ function tweakBreakpoint(responsive: any, breakpoint: string, change: { hide?: s
 
 const NARROW_HIDDEN = ["opm-m-zoom", "opm-m-pan", "opm-m-highlight", "opm-m-sidebar"];
 
+/** The Save button per state: its text, icon and colour (undefined = the toolbar's normal colour). */
+const SAVE_LOOK = {
+  unchanged: { label: "Unchanged", icon: "deviceFloppy", color: undefined },
+  saved: { label: "Saved", icon: "opmSaved", color: "#16a34a" },
+  autosaved: { label: "Unsaved", icon: "opmAutosaved", color: "#d97706" },
+  unsaved: { label: "Unsaved", icon: "opmUnsaved", color: "#dc2626" },
+} as const;
+
 export function createToolbar(host: ToolbarHost): Toolbar {
   let registry: any = null;
   let level: Level = loadLevel();
@@ -150,6 +182,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
   function refresh() {
     const c = commands();
     if (!c) return;
+    if (SAVE_LOOK[host.saveState()].label !== saveLabel) registerSave();
     // A command's state is re-resolved on every store update; this dispatches an unchanged value.
     c.setDisabledCategories([...c.getDisabledCategories()]);
   }
@@ -165,18 +198,30 @@ export function createToolbar(host: ToolbarHost): Toolbar {
     if (next === "minimal") scope.closeToolbarSlot("top", "secondary");
   }
 
+  /** The Save button's text is its state; a command's label is static, so it is re-registered when that changes. */
+  let saveLabel = "";
+  function registerSave() {
+    const look = SAVE_LOOK[host.saveState()];
+    saveLabel = look.label;
+    commands().registerCommand({
+      id: "opm:save",
+      label: look.label,
+      description:
+        "Save (Ctrl+S). Unchanged: nothing edited · Saved: written to the file · " +
+        "Unsaved (amber): edits kept only in the autosave copy · Unsaved (red): edits not written anywhere",
+      icon: () => SAVE_LOOK[host.saveState()].icon,
+      iconProps: () => ({ primaryColor: SAVE_LOOK[host.saveState()].color }),
+      action: () => host.save(),
+      disabled: () => !host.canSave(),
+    });
+  }
+
   function registerCommands() {
     const c = commands();
     const cmd = (command: any) => c.registerCommand(command);
 
     cmd({ id: "opm:open", label: "Open", icon: "fileImport", action: () => host.open(), disabled: () => host.busy() });
-    cmd({
-      id: "opm:save",
-      label: "Save",
-      icon: "deviceFloppy",
-      action: () => host.save(),
-      disabled: () => !host.canSave(),
-    });
+    registerSave();
     cmd({
       id: "opm:save-as",
       label: "Save As…",
@@ -253,7 +298,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
             menu,
             div1,
             btn("opm-open", "opm:open"),
-            btn("opm-save", "opm:save"),
+            btn("opm-save", "opm:save", "icon-text"),
             btn("opm-save-as", "opm:save-as"),
             btn("opm-tablet", "opm:tablet"),
             btn("opm-settings", "opm:settings"),
