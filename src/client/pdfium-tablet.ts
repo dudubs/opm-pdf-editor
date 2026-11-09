@@ -446,8 +446,26 @@ export function initTablet({
     void openTextStamp(a.cx0, a.cy0, drawn ? { area: { ...r, pageIndex: a.pageIndex } } : {});
   }
 
+  // The fit mode the document was last in, so a double-tap after a pinch-zoom can return to it.
+  type FitMode = "fit-page" | "fit-width";
+  const FIT_KEY = "opmLastFit";
+  const isFit = (x: unknown): x is FitMode => x === "fit-page" || x === "fit-width";
+  let lastFit: FitMode = (() => {
+    try {
+      const s = localStorage.getItem(FIT_KEY);
+      if (isFit(s)) return s;
+    } catch {}
+    return "fit-width";
+  })();
+  function saveLastFit(m: FitMode) {
+    try {
+      localStorage.setItem(FIT_KEY, m);
+    } catch {}
+  }
+
   /**
-   * Toggles fit-page / fit-width and scrolls to the page that was double-tapped, so fit-page shows that
+   * Double-tap: from a fit mode, switches to the other one; after a manual (pinch) zoom, returns to the
+   * last fit mode. Scrolls to the page that was double-tapped, so fit-page shows that
    * whole page top-to-bottom and fit-width shows it left-to-right (starting at its top edge).
    */
   function toggleFit(clientX: number, clientY: number) {
@@ -467,7 +485,12 @@ export function initTablet({
       if (settle) clearTimeout(settle);
       settle = setTimeout(toPage, 60);
     });
-    z.requestZoom(z.getState().zoomLevel === "fit-page" ? "fit-width" : "fit-page");
+    // In a fit mode: switch to the other one. Zoomed by hand (pinch): go back to the last fit.
+    const level = z.getState().zoomLevel;
+    const next: FitMode = level === "fit-page" ? "fit-width" : level === "fit-width" ? "fit-page" : lastFit;
+    lastFit = next;
+    saveLastFit(next);
+    z.requestZoom(next);
     setTimeout(() => {
       if (typeof off === "function") off();
       if (settle) clearTimeout(settle);
@@ -978,6 +1001,13 @@ export function initTablet({
       scroll: p("scroll"),
     };
     caps = c;
+    // Remember the last fit mode (EmbedPDF's own startup reports are ignored while the viewer settles).
+    const fitIgnoreUntil = performance.now() + 2000;
+    c.zoom.onZoomChange?.((e: { level: unknown }) => {
+      if (performance.now() < fitIgnoreUntil || !isFit(e.level)) return;
+      lastFit = e.level;
+      saveLastFit(e.level);
+    });
     // Pen touches never leave an annotation selected.
     c.ann.onStateChange?.(() => clearSelection());
     // A finished stroke stays unselected, so the next pen stroke never grabs the previous one.
