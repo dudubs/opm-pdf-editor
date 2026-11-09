@@ -211,6 +211,196 @@ mod autosave_tests {
     }
 }
 
+// ---------- default PDF app ----------
+//
+// Windows protects the per-user default-app choice, so the app can only read it and open Windows'
+// "Default apps" page; the user makes the actual change there. The page keeps the previous handler.
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PdfApp {
+    /// Friendly name, e.g. "Adobe Acrobat".
+    name: String,
+    /// Full path of the program (empty when Windows does not report one, e.g. for store apps).
+    exe: String,
+    /// The handler is this very program.
+    is_self: bool,
+}
+
+/// Same file? Case-insensitive and ignoring the `\\?\` prefix `canonicalize` adds on Windows.
+fn same_path(a: &str, b: &Path) -> bool {
+    let norm = |p: &str| p.trim_start_matches(r"\\?\").replace('/', "\\").to_lowercase();
+    let b = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    let a = std::fs::canonicalize(a).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| a.to_owned());
+    !a.is_empty() && norm(&a) == norm(&b.to_string_lossy())
+}
+
+/// What Windows would run for `.pdf` + "open" (`what` is an `ASSOCSTR_*` value).
+#[cfg(windows)]
+fn assoc_query(what: windows_sys::Win32::UI::Shell::ASSOCSTR) -> Option<String> {
+    use windows_sys::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_NONE};
+    let ext: Vec<u16> = ".pdf\0".encode_utf16().collect();
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: both strings are NUL-terminated and `buf` is `len` UTF-16 units long.
+    let hr = unsafe { AssocQueryStringW(ASSOCF_NONE, what, ext.as_ptr(), verb.as_ptr(), buf.as_mut_ptr(), &mut len) };
+    if hr != 0 {
+        return None;
+    }
+    let text = String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1).min(buf.len())]);
+    (!text.is_empty()).then_some(text)
+}
+
+/// The app that currently opens `.pdf` files, or `None` when none is set (or off Windows).
+#[cfg(windows)]
+#[tauri::command]
+fn default_pdf_app() -> Option<PdfApp> {
+    use windows_sys::Win32::UI::Shell::{ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME};
+    let exe = assoc_query(ASSOCSTR_EXECUTABLE);
+    let name = assoc_query(ASSOCSTR_FRIENDLYAPPNAME).or_else(|| {
+        exe.as_deref()
+            .and_then(|e| Path::new(e).file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+    })?;
+    let is_self = match (&exe, std::env::current_exe()) {
+        (Some(exe), Ok(me)) => same_path(exe, &me),
+        _ => false,
+    };
+    Some(PdfApp { name, exe: exe.unwrap_or_default(), is_self })
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn default_pdf_app() -> Option<PdfApp> {
+    None
+}
+
+/// The "Default PDF app" section of Preferences is only shown where this is true.
+#[tauri::command]
+fn default_apps_supported() -> bool {
+    cfg!(windows)
+}
+
+/// Whether a program saved earlier is still on disk (it may have been uninstalled since).
+#[tauri::command]
+fn app_exe_exists(exe: String) -> bool {
+    Path::new(&exe).is_file()
+}
+
+/// Percent-encodes everything but unreserved characters, for the query of an `ms-settings:` link.
+fn uri_encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The Settings link: straight to `app`'s page when given (Windows 11), else the Default apps list.
+/// A name Windows does not know just lands on the list.
+fn default_apps_uri(app: Option<&str>) -> String {
+    match app.filter(|a| !a.is_empty()) {
+        Some(app) => format!("ms-settings:defaultapps?registeredAppUser={}", uri_encode(app)),
+        None => "ms-settings:defaultapps".into(),
+    }
+}
+
+/// Opens Windows Settings → Default apps (on `app`'s own page when named); the user picks there.
+#[cfg(windows)]
+#[tauri::command]
+fn open_default_apps_settings(app: Option<String>) -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg(default_apps_uri(app.as_deref()))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn open_default_apps_settings(_app: Option<String>) -> Result<(), String> {
+    Err("Only available on Windows".into())
+}
+
+/// Makes the running exe show up in Windows' list of PDF apps (the NSIS installer does this for
+/// itself; a self-installed copy does not). Per-user keys only, written with `reg.exe`, skipped when
+/// they already point at this exe. Never fails startup.
+#[cfg(windows)]
+fn register_pdf_app() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const PROG_ID: &str = "OPMPdfEditor.Document";
+    const CAPS: &str = r"Software\OPM PDF Editor\Capabilities";
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe = exe.to_string_lossy().into_owned();
+    let command = format!("\"{exe}\" \"%1\"");
+
+    let reg = |args: &[&str]| -> Option<String> {
+        let out = Command::new("reg")
+            .args(args)
+            .stdin(Stdio::null())
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output()
+            .ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let open_key = format!(r"HKCU\Software\Classes\{PROG_ID}\shell\open\command");
+    if reg(&["query", &open_key, "/ve"]).is_some_and(|out| out.contains(&exe)) {
+        return;
+    }
+    let add = |key: &str, name: Option<&str>, kind: &str, data: &str| {
+        let mut args = vec!["add", key];
+        match name {
+            Some(name) => args.extend(["/v", name]),
+            None => args.push("/ve"),
+        }
+        args.extend(["/t", kind]);
+        if kind != "REG_NONE" {
+            args.extend(["/d", data]);
+        }
+        args.push("/f");
+        let _ = reg(&args);
+    };
+    let classes = format!(r"HKCU\Software\Classes\{PROG_ID}");
+    add(&classes, None, "REG_SZ", "PDF Document");
+    add(&format!(r"{classes}\DefaultIcon"), None, "REG_SZ", &format!("\"{exe}\",0"));
+    add(&open_key, None, "REG_SZ", &command);
+    add(r"HKCU\Software\Classes\.pdf\OpenWithProgids", Some(PROG_ID), "REG_NONE", "");
+    let caps = format!(r"HKCU\{CAPS}");
+    add(&caps, Some("ApplicationName"), "REG_SZ", "OPM PDF Editor");
+    add(&caps, Some("ApplicationDescription"), "REG_SZ", "View and edit PDF documents");
+    add(&format!(r"{caps}\FileAssociations"), Some(".pdf"), "REG_SZ", PROG_ID);
+    add(r"HKCU\Software\RegisteredApplications", Some("OPM PDF Editor"), "REG_SZ", CAPS);
+}
+
+#[cfg(test)]
+mod default_app_tests {
+    use super::*;
+
+    #[test]
+    fn same_path_ignores_case_prefix_and_slashes() {
+        let me = Path::new("C:\\Apps\\Foo\\opm.exe");
+        assert!(same_path("c:/apps/foo/OPM.EXE", me));
+        assert!(same_path(r"\\?\C:\Apps\Foo\opm.exe", me));
+        assert!(!same_path("C:\\Apps\\Bar\\opm.exe", me));
+        assert!(!same_path("", me));
+    }
+
+    #[test]
+    fn settings_link_names_the_app() {
+        assert_eq!(default_apps_uri(None), "ms-settings:defaultapps");
+        assert_eq!(default_apps_uri(Some("")), "ms-settings:defaultapps");
+        assert_eq!(
+            default_apps_uri(Some("OPM PDF Editor")),
+            "ms-settings:defaultapps?registeredAppUser=OPM%20PDF%20Editor"
+        );
+        assert_eq!(uri_encode("A&B é"), "A%26B%20%C3%A9");
+    }
+}
+
 /// Release builds on Windows: if the exe is not running from the app folder
 /// (`%LOCALAPPDATA%\OPM PDF Editor`), copy it there and relaunch from the copy. Running a newer exe
 /// from anywhere is therefore the whole update procedure. Never blocks startup: on any failure the
@@ -283,6 +473,13 @@ fn self_install() {}
 
 fn main() {
     self_install();
+    #[cfg(windows)]
+    {
+        if !cfg!(debug_assertions) && std::env::var_os("OPM_NO_SELF_INSTALL").is_none() {
+            // Off the main thread: a few `reg.exe` calls must not delay the window.
+            std::thread::spawn(register_pdf_app);
+        }
+    }
     tauri::Builder::default()
         // Must be the first plugin. A second launch (e.g. double-clicking another PDF) hands its
         // command line to the running window instead of starting a new process.
@@ -311,7 +508,11 @@ fn main() {
             autosave_write,
             autosave_find,
             autosave_read,
-            autosave_clear
+            autosave_clear,
+            default_pdf_app,
+            default_apps_supported,
+            app_exe_exists,
+            open_default_apps_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while running the PDF editor");

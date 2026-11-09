@@ -22,12 +22,14 @@ interface Settings {
   recovery: RecoveryMode;
   /** Last fullscreen state of the desktop window; restored at launch (no dialog control). */
   fullscreen: boolean;
+  /** The app that opened .pdf files before this one took over (no dialog control; see "Default PDF app"). */
+  previousPdfApp: { name: string; exe: string } | null;
 }
 
 const TARGETS: AutosaveTarget[] = ["temp", "sidecar", "direct"];
 const RECOVERIES: RecoveryMode[] = ["auto", "ask", "off"];
 
-const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "temp", recovery: "auto", fullscreen: false });
+const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", fullscreen: false, previousPdfApp: null });
 
 /** Unknown / missing / wrongly typed keys fall back to the defaults (so old `{autosave}` data still loads). */
 function load(): Settings {
@@ -42,6 +44,10 @@ function load(): Settings {
         target: TARGETS.includes(p.target) ? p.target : d.target,
         recovery: RECOVERIES.includes(p.recovery) ? p.recovery : d.recovery,
         fullscreen: typeof p.fullscreen === "boolean" ? p.fullscreen : d.fullscreen,
+        previousPdfApp:
+          typeof p.previousPdfApp?.name === "string" && typeof p.previousPdfApp?.exe === "string"
+            ? { name: p.previousPdfApp.name, exe: p.previousPdfApp.exe }
+            : d.previousPdfApp,
       };
     }
   } catch {}
@@ -77,6 +83,93 @@ function syncDisabled(dialog: HTMLDialogElement) {
   if (recovery) recovery.toggleAttribute("disabled", !settings.autosave || settings.target === "direct");
 }
 
+// ---- Default PDF app (Windows desktop) ----
+// Windows does not let an app change the default silently, so the button opens Windows' "Default apps"
+// page and the user picks there. Before every switch the current handler is read again: when it is not
+// this app it becomes the "previous app" to switch back to, so it is always the one really in use.
+
+interface PdfApp {
+  name: string;
+  exe: string;
+  isSelf: boolean;
+}
+
+const OWN_NAME = "OPM PDF Editor";
+/** Which handler the user was just sent to pick (cleared once the state matches or the dialog closes). */
+let awaiting: "self" | "other" | null = null;
+let refreshToken = 0;
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(command, args);
+}
+
+/** Re-reads who opens .pdf files and keeps `previousPdfApp` in step. `null`: unknown / not supported. */
+async function readDefaultApp(): Promise<PdfApp | null> {
+  let current: PdfApp | null;
+  try {
+    current = await call<PdfApp | null>("default_pdf_app");
+  } catch {
+    return null; // browser build, or the command is missing
+  }
+  if (current && !current.isSelf) {
+    const prev = settings.previousPdfApp;
+    if (!prev || prev.name !== current.name || prev.exe !== current.exe) {
+      update({ previousPdfApp: { name: current.name, exe: current.exe } });
+    }
+  } else if (settings.previousPdfApp?.exe) {
+    // Switching back to a program that has since been uninstalled would go nowhere.
+    const exists = await call<boolean>("app_exe_exists", { exe: settings.previousPdfApp.exe }).catch(() => true);
+    if (!exists) update({ previousPdfApp: null });
+  }
+  return current;
+}
+
+function renderDefaultApp(dialog: HTMLDialogElement, current: PdfApp | null, supported: boolean) {
+  const group = dialog.querySelector<HTMLElement>("#settingsDefaultApp");
+  if (!group) return;
+  group.hidden = !supported;
+  if (!supported) return;
+  const status = group.querySelector<HTMLElement>("#settingsDefaultAppStatus")!;
+  const button = group.querySelector<HTMLButtonElement>("#settingsDefaultAppButton")!;
+  const hint = group.querySelector<HTMLElement>("#settingsDefaultAppHint")!;
+  const prev = settings.previousPdfApp;
+  if (awaiting && (awaiting === "self") === !!current?.isSelf) awaiting = null; // the user did it
+  status.textContent = current ? `Opens .pdf files now: ${current.isSelf ? OWN_NAME : current.name}` : "No app is set to open .pdf files.";
+  button.textContent = current?.isSelf ? (prev ? `Switch back to ${prev.name}` : "Choose another default app…") : `Make ${OWN_NAME} the default`;
+  const target = current?.isSelf ? (prev?.name ?? "another app") : OWN_NAME;
+  hint.textContent = awaiting ? `In the Windows page that opened, set ${target} as the default for .pdf.` : "";
+}
+
+let defaultAppDialog: HTMLDialogElement | null = null;
+
+/** Re-reads the handler and redraws; late answers from an older call are dropped. */
+async function refreshDefaultApp() {
+  const dialog = defaultAppDialog;
+  if (!dialog) return;
+  const token = ++refreshToken;
+  const supported = await call<boolean>("default_apps_supported").catch(() => false);
+  const current = supported ? await readDefaultApp() : null;
+  if (token !== refreshToken || !dialog.open) return;
+  renderDefaultApp(dialog, current, supported);
+}
+
+async function switchDefaultApp() {
+  const dialog = defaultAppDialog;
+  if (!dialog) return;
+  // Check what is set right now, not what the dialog showed when it opened.
+  const current = await readDefaultApp();
+  awaiting = current?.isSelf ? "other" : "self";
+  renderDefaultApp(dialog, current, true);
+  try {
+    // Open on the page of the app to pick (best effort for the previous app: its name may not match Windows' list).
+    await call("open_default_apps_settings", { app: current?.isSelf ? settings.previousPdfApp?.name : OWN_NAME });
+  } catch {
+    awaiting = null;
+    renderDefaultApp(dialog, current, true);
+  }
+}
+
 const radio = (dialog: HTMLDialogElement, name: string, value: string) =>
   dialog.querySelector<HTMLInputElement>(`input[name="${name}"][value="${value}"]`);
 
@@ -92,7 +185,9 @@ export function openSettings() {
   const recovery = radio(dialog, "autosaveRecovery", settings.recovery);
   if (recovery) recovery.checked = true;
   syncDisabled(dialog);
+  awaiting = null;
   dialog.showModal();
+  void refreshDefaultApp();
 }
 
 /** Wires the static dialog markup in pdfium.html. */
@@ -107,6 +202,11 @@ export function initSettings() {
   on('input[name="autosaveTarget"]', (el) => el.checked && update({ target: el.value as AutosaveTarget }));
   on('input[name="autosaveRecovery"]', (el) => el.checked && update({ recovery: el.value as RecoveryMode }));
   dialog.addEventListener("change", () => syncDisabled(dialog));
+  defaultAppDialog = dialog;
+  dialog.querySelector("#settingsDefaultAppButton")?.addEventListener("click", () => void switchDefaultApp());
+  // Coming back from the Windows settings page: see what the user chose.
+  window.addEventListener("focus", () => dialog.open && void refreshDefaultApp());
+  dialog.addEventListener("close", () => (awaiting = null));
   dialog.querySelector("#settingsClose")!.addEventListener("click", () => dialog.close());
   // Click on the backdrop closes it too.
   dialog.addEventListener("click", (e) => {

@@ -53,6 +53,8 @@
       #settingsDialog fieldset[disabled] { opacity: 0.45; }
       #settingsDialog legend { font-size: 12px; opacity: 0.7; padding: 0 6px 0 0; margin-bottom: 4px; }
       #settingsDialog small { display: block; opacity: 0.7; margin-top: 2px; }
+      #settingsDialog fieldset[hidden] { display: none; }
+      #settingsDialog .row { margin-top: 6px; }
       #settingsDialog .buttons { display: flex; justify-content: flex-end; margin-top: 14px; }
       #settingsDialog button { font: inherit; padding: 6px 16px; }
       html.tablet #settingsDialog button { min-height: 40px; }
@@ -87,7 +89,7 @@
         <legend>Save to</legend>
         <label>
           <input type="radio" name="autosaveTarget" value="temp" />
-          <span>Temporary folder (recommended)<small>The PDF itself changes only when you press Save.</small></span>
+          <span>Temporary folder<small>The PDF itself changes only when you press Save.</small></span>
         </label>
         <label>
           <input type="radio" name="autosaveTarget" value="sidecar" />
@@ -95,7 +97,7 @@
         </label>
         <label>
           <input type="radio" name="autosaveTarget" value="direct" />
-          <span>Directly to the PDF<small>Overwrites the file each time.</small></span>
+          <span>Directly to the PDF (default)<small>Overwrites the file each time.</small></span>
         </label>
         </fieldset>
       </fieldset>
@@ -104,6 +106,12 @@
         <label><input type="radio" name="autosaveRecovery" value="auto" /><span>Open automatically</span></label>
         <label><input type="radio" name="autosaveRecovery" value="ask" /><span>Ask me first</span></label>
         <label><input type="radio" name="autosaveRecovery" value="off" /><span>Ignore them</span></label>
+      </fieldset>
+      <fieldset id="settingsDefaultApp" hidden>
+        <legend>Default PDF app</legend>
+        <div id="settingsDefaultAppStatus"></div>
+        <div class="row"><button id="settingsDefaultAppButton" type="button"></button></div>
+        <small id="settingsDefaultAppHint"></small>
       </fieldset>
       <div class="buttons"><button id="settingsClose" type="button">Close</button></div>
     </dialog>
