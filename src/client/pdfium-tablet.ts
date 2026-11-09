@@ -612,6 +612,10 @@ export function initTablet({
       return;
     }
     if (!tablet) return;
+    // In tablet mode the pen always inks: whatever other tool or feature was used last (highlighter, shapes,
+    // select, ...), the pen coming over the page brings ink back. Hover precedes the touch, so the tool
+    // switch has settled by the time the stroke starts; the pointerdown check is the safety net.
+    if (e.pointerType === "pen" && !erasing && !textArmed && activeToolId() !== "ink") applyTool();
     if (e.pointerType === "touch") {
       // Fingers don't draw. Gestures work with the ink tool or with no tool at all.
       const tool = activeToolId();
