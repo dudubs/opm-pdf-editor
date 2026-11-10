@@ -6,6 +6,7 @@
 //   onClose   save when the window closes / another file replaces the open one
 //   target    where autosave writes: the OS temp folder, a `<name>.pdf.bak` beside the file, or the file itself
 //   recovery  what to do at open / launch when a crash left a newer autosave copy behind
+//   openFit   zoom a file opens at: fit-width, fit-page, the last fit mode used, or the zoom last left (default)
 // Stored as one JSON object in localStorage (`opmSettings`); the drawing-style prefs have their own key
 // (see pdfium-prefs.ts).
 
@@ -13,6 +14,7 @@ const KEY = "opmSettings";
 
 export type AutosaveTarget = "temp" | "sidecar" | "direct";
 export type RecoveryMode = "auto" | "ask" | "off";
+export type OpenFit = "width" | "page" | "lastFit" | "lastDoc";
 
 interface Settings {
   autosave: boolean;
@@ -20,6 +22,7 @@ interface Settings {
   onClose: boolean;
   target: AutosaveTarget;
   recovery: RecoveryMode;
+  openFit: OpenFit;
   /** Last fullscreen state of the desktop window; restored at launch (no dialog control). */
   fullscreen: boolean;
   /** The app that opened .pdf files before this one took over (no dialog control; see "Default PDF app"). */
@@ -28,8 +31,9 @@ interface Settings {
 
 const TARGETS: AutosaveTarget[] = ["temp", "sidecar", "direct"];
 const RECOVERIES: RecoveryMode[] = ["auto", "ask", "off"];
+const OPEN_FITS: OpenFit[] = ["width", "page", "lastFit", "lastDoc"];
 
-const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", fullscreen: false, previousPdfApp: null });
+const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "lastDoc", fullscreen: false, previousPdfApp: null });
 
 /** Unknown / missing / wrongly typed keys fall back to the defaults (so old `{autosave}` data still loads). */
 function load(): Settings {
@@ -43,6 +47,7 @@ function load(): Settings {
         onClose: typeof p.onClose === "boolean" ? p.onClose : d.onClose,
         target: TARGETS.includes(p.target) ? p.target : d.target,
         recovery: RECOVERIES.includes(p.recovery) ? p.recovery : d.recovery,
+        openFit: OPEN_FITS.includes(p.openFit) ? p.openFit : d.openFit,
         fullscreen: typeof p.fullscreen === "boolean" ? p.fullscreen : d.fullscreen,
         previousPdfApp:
           typeof p.previousPdfApp?.name === "string" && typeof p.previousPdfApp?.exe === "string"
@@ -62,6 +67,9 @@ export const autosaveOnClose = () => settings.autosave && settings.onClose;
 export const autosaveTarget = () => settings.target;
 /** Crash recovery needs an autosave copy to exist, so it is off with autosave (and moot for direct writes). */
 export const recoveryMode = (): RecoveryMode => (settings.autosave ? settings.recovery : "off");
+
+/** Which zoom a document opens at (see the header comment). */
+export const openFitMode = (): OpenFit => settings.openFit;
 
 export const isFullscreenSaved = () => settings.fullscreen;
 export const setFullscreenSaved = (fullscreen: boolean) => update({ fullscreen });
@@ -184,6 +192,8 @@ export function openSettings() {
   if (target) target.checked = true;
   const recovery = radio(dialog, "autosaveRecovery", settings.recovery);
   if (recovery) recovery.checked = true;
+  const openFit = radio(dialog, "openFit", settings.openFit);
+  if (openFit) openFit.checked = true;
   syncDisabled(dialog);
   awaiting = null;
   dialog.showModal();
@@ -201,6 +211,7 @@ export function initSettings() {
   on("#settingsOnClose", (el) => update({ onClose: el.checked }));
   on('input[name="autosaveTarget"]', (el) => el.checked && update({ target: el.value as AutosaveTarget }));
   on('input[name="autosaveRecovery"]', (el) => el.checked && update({ recovery: el.value as RecoveryMode }));
+  on('input[name="openFit"]', (el) => el.checked && update({ openFit: el.value as OpenFit }));
   dialog.addEventListener("change", () => syncDisabled(dialog));
   defaultAppDialog = dialog;
   dialog.querySelector("#settingsDefaultAppButton")?.addEventListener("click", () => void switchDefaultApp());

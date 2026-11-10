@@ -9,6 +9,8 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { openFitMode } from "./pdfium-settings";
+
 const KEY = "opmPrefs";
 const VERSION = 1;
 
@@ -52,9 +54,11 @@ interface Prefs {
   colorPresets: string[];
   lastTool: string | null;
   zoom: string | number | null;
+  /** The last fit mode (not a manual zoom) the user was in. */
+  lastFit: "fit-width" | "fit-page";
 }
 
-const empty = (): Prefs => ({ v: VERSION, tools: {}, colorPresets: [], lastTool: null, zoom: null });
+const empty = (): Prefs => ({ v: VERSION, tools: {}, colorPresets: [], lastTool: null, zoom: null, lastFit: "fit-width" });
 
 function load(): Prefs {
   try {
@@ -173,6 +177,7 @@ export function attachPrefs(registry: any, host: PrefsHost) {
     if (performance.now() < zoomIgnoredUntil) return;
     if (isPlain(e.level)) {
       prefs.zoom = e.level;
+      if (e.level === "fit-width" || e.level === "fit-page") prefs.lastFit = e.level;
       schedule();
     }
   });
@@ -185,7 +190,10 @@ export function attachPrefs(registry: any, host: PrefsHost) {
       const docId = id ?? docs.getActiveDocumentId?.();
       if (!docId) return;
       try {
-        if (prefs.zoom !== null) zoom?.forDocument?.(docId)?.requestZoom(prefs.zoom);
+        const mode = openFitMode();
+        const level =
+          mode === "width" ? "fit-width" : mode === "page" ? "fit-page" : mode === "lastFit" ? prefs.lastFit : prefs.zoom;
+        if (level !== null) zoom?.forDocument?.(docId)?.requestZoom(level);
       } catch {}
       try {
         const scope = ann.forDocument?.(docId);

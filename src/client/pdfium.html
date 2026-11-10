@@ -136,6 +136,19 @@
         <label><input type="radio" name="autosaveRecovery" value="ask" /><span>Ask me first</span></label>
         <label><input type="radio" name="autosaveRecovery" value="off" /><span>Ignore them</span></label>
       </fieldset>
+      <fieldset id="settingsOpenFit">
+        <legend>When a file opens, show it at</legend>
+        <label><input type="radio" name="openFit" value="width" /><span>Fit width</span></label>
+        <label><input type="radio" name="openFit" value="page" /><span>Fit page</span></label>
+        <label>
+          <input type="radio" name="openFit" value="lastFit" />
+          <span>Last fit used<small>Fit width or fit page, whichever you chose last; a manual zoom does not count.</small></span>
+        </label>
+        <label>
+          <input type="radio" name="openFit" value="lastDoc" />
+          <span>Where the last document was left (default)<small>The same zoom, manual or fit, as when you last had a file open.</small></span>
+        </label>
+      </fieldset>
       <fieldset id="settingsDefaultApp" hidden>
         <legend>Default PDF app</legend>
         <div id="settingsDefaultAppStatus"></div>
