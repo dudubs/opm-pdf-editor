@@ -188,7 +188,8 @@ async function serveStatic(pathname: string): Promise<Response> {
   } catch {
     return error(400, "Bad path");
   }
-  if (rel === sep || rel === "/") rel = "/index.html";
+  // The PDFium editor is the app; the frozen pdf.js one stays reachable at /index.html.
+  if (rel === sep || rel === "/") return new Response(null, { status: 302, headers: { Location: "/pdfium.html" } });
   const full = resolve(join(PUBLIC_DIR, rel));
   if (full !== PUBLIC_DIR && !full.startsWith(PUBLIC_DIR + sep)) return error(403, "Forbidden");
   const file = Bun.file(full);
