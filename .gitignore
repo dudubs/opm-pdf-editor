@@ -6,3 +6,5 @@ vendor/pdfjs/node_modules
 vendor/pdfjs/build
 src-tauri/target
 src-tauri/gen
+downloads/*
+!downloads/.gitkeep

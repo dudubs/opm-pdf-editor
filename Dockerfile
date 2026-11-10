@@ -19,7 +19,7 @@ RUN bun run typecheck && bun run build
 
 FROM oven/bun:1-slim AS runtime
 WORKDIR /app
-ENV NODE_ENV=production PORT=3000 DATA_DIR=/data PUBLIC_DIR=/app/dist/public
+ENV NODE_ENV=production PORT=3000 DATA_DIR=/data PUBLIC_DIR=/app/dist/public DOWNLOAD_DIR=/downloads
 COPY --from=build /app/src/server.ts ./src/server.ts
 COPY --from=build /app/dist ./dist
 RUN mkdir -p /data && chown bun:bun /data

@@ -9,6 +9,7 @@
 # VS Build Tools (C++), Node/npm, WebView2. Tunables: STAGE_WSL, CARGO_BUILD_JOBS.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+REPO="$PWD"
 export PATH="$HOME/.bun/bin:$PATH"
 
 STAGE_WSL="${STAGE_WSL:-/mnt/c/dev/opm-pdf-editor-win}"
@@ -45,6 +46,12 @@ EOF
 echo "==> Building on Windows (first run is slow: downloads and compiles the Tauri crates)"
 cd /mnt/c
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$STAGE_WSL/build.ps1")"
+
+# Publish for the web server's /download page (DOWNLOAD_DIR, default ./downloads).
+DL_DIR="${DOWNLOAD_DIR:-$REPO/downloads}"
+mkdir -p "$DL_DIR"
+cp -f "$STAGE_WSL/src-tauri/target/release/opm-pdf-editor.exe" "$DL_DIR/opm-pdf-editor.exe"
+echo "==> Published to $DL_DIR/opm-pdf-editor.exe (served at /download/opm-pdf-editor.exe)"
 
 echo "==> Done"
 ls -la "$STAGE_WSL"/src-tauri/target/release/*.exe "$STAGE_WSL"/src-tauri/target/release/bundle/nsis/*.exe 2>/dev/null || true

@@ -4,6 +4,8 @@ import { basename, extname, join, normalize, resolve, sep } from "node:path";
 const PORT = Number(process.env.PORT ?? 3000);
 const DATA_DIR = resolve(process.env.DATA_DIR ?? "./data");
 const PUBLIC_DIR = resolve(process.env.PUBLIC_DIR ?? "./dist/public");
+/** Installable builds (the Windows .exe), served under /download/. Filled by `bun run tauri:build:win`. */
+const DOWNLOAD_DIR = resolve(process.env.DOWNLOAD_DIR ?? "./downloads");
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_MB ?? 200) * 1024 * 1024;
 
 await mkdir(DATA_DIR, { recursive: true });
@@ -136,6 +138,49 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
   }
 }
 
+/** /download -> a small page listing the builds; /download/<name> -> the file as an attachment. */
+async function handleDownload(pathname: string): Promise<Response> {
+  const raw = pathname.slice("/download".length).replace(/^\//, "");
+  if (!raw) {
+    const names = await readdir(DOWNLOAD_DIR).catch(() => [] as string[]);
+    const rows = (
+      await Promise.all(
+        names
+          .filter((n) => !n.startsWith("."))
+          .map(async (n) => {
+            const s = await stat(join(DOWNLOAD_DIR, n)).catch(() => null);
+            if (!s?.isFile()) return "";
+            const mb = (s.size / 1048576).toFixed(1);
+            const href = encodeURIComponent(n);
+            const label = n.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+            return `<li><a href="/download/${href}">${label}</a> — ${mb} MB, built ${s.mtime.toISOString().slice(0, 16).replace("T", " ")} UTC</li>`;
+          }),
+      )
+    ).filter(Boolean);
+    const body = rows.length ? `<ul>${rows.join("")}</ul>` : "<p>No build has been published yet.</p>";
+    return new Response(
+      `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Download OPM PDF Editor</title><body style="font:16px system-ui;max-width:640px;margin:40px auto;padding:0 16px"><h1>OPM PDF Editor</h1>${body}`,
+      { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" } },
+    );
+  }
+  let name: string;
+  try {
+    name = decodeURIComponent(raw);
+  } catch {
+    return error(400, "Bad path");
+  }
+  if (name !== basename(name) || name.startsWith(".") || name.includes("\0")) return error(400, "Invalid file name");
+  const file = Bun.file(join(DOWNLOAD_DIR, name));
+  if (!(await file.exists())) return error(404, "Not found");
+  return new Response(file, {
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Disposition": `attachment; filename="${name.replace(/[^\w. -]/g, "_")}"`,
+      "Cache-Control": "no-cache",
+    },
+  });
+}
+
 async function serveStatic(pathname: string): Promise<Response> {
   let rel: string;
   try {
@@ -162,6 +207,7 @@ const server = Bun.serve({
       if (url.pathname === "/health") return json({ ok: true });
       if (url.pathname.startsWith("/api/")) return await handleApi(req, url);
       if (req.method !== "GET" && req.method !== "HEAD") return error(405, "Method not allowed");
+      if (url.pathname === "/download" || url.pathname.startsWith("/download/")) return await handleDownload(url.pathname);
       return await serveStatic(url.pathname);
     } catch (err) {
       console.error(err);
