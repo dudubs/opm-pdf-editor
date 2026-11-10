@@ -700,6 +700,22 @@ export function initTablet({
     },
     { capture: true },
   );
+  // The style panel only has something to show for an active tool or a selection; with neither (pointer /
+  // pan mode) it says "Select an annotation to see styles". In tablet mode the pen is the default tool, so
+  // opening the panel then brings ink back and the panel shows the pen's styles.
+  target.addEventListener(
+    "click",
+    (e) => {
+      if (!tablet || erasing) return;
+      const btn = e.composedPath().find((n) => n instanceof HTMLElement && n.tagName === "BUTTON") as
+        | HTMLElement
+        | undefined;
+      if (btn?.getAttribute("aria-label") !== "Annotation Style") return;
+      const a = annScope();
+      if (a && !a.getActiveTool?.() && !a.getSelectedAnnotation?.()) applyTool();
+    },
+    { capture: true },
+  );
   // No browser context menu in tablet mode, nor for any touch long-press (one or two fingers). Registered on
   // window in the capture phase so EmbedPDF's own handlers (which may stop propagation inside #viewer) and
   // events that land outside #viewer (toolbar, gaps between pages) can't let the menu through.
