@@ -439,6 +439,8 @@ function initEmptyBar() {
   emptyBar.update();
 }
 initEmptyBar();
+// The web page is a dev tool: point at the real app.
+if (!desktop) document.getElementById("devNote")?.removeAttribute("hidden");
 
 toolbar = createToolbar({
   tablet,

@@ -29,6 +29,8 @@
       html.tablet #emptyBar button { min-height: 40px; min-width: 40px; }
       #empty button, #empty select { font: inherit; padding: 6px 14px; }
       #empty [hidden] { display: none; }
+      #devNote { margin-top: 18px; font-size: 13px; opacity: 0.8; }
+      #devNote a { color: inherit; }
       /* Status / error line (the editor's only toolbar is EmbedPDF's own, so messages float over the page). */
       #status { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2000;
         max-width: min(640px, calc(100vw - 32px)); padding: 6px 14px; border-radius: 8px; font-size: 13px;
@@ -89,6 +91,11 @@
         <input id="fileInput" type="file" accept="application/pdf,.pdf" hidden />
         <select id="recents" title="Recent files" hidden></select>
         <span>Open a file (Ctrl+O) or drop a .pdf on this window.</span>
+        <span id="devNote" hidden>
+          This web page is the development version.
+          <a href="/download/opm-pdf-editor.exe">Download the Windows app</a>
+          (<a href="/download">all downloads</a>).
+        </span>
       </div>
     </div>
     <dialog id="settingsDialog" aria-labelledby="settingsTitle">

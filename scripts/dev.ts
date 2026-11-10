@@ -2,7 +2,7 @@
  * Dev mode: full build once, then
  *  - the server restarts on src/server.ts changes (bun --watch),
  *  - the browser client is rebuilt whenever src/client/ changes (reload the page to see it).
- * Defaults to port 3001 so it doesn't clash with the Docker container on 3000.
+ * Port 3000 (the one port for the web version, which is for development only; the product is the desktop app).
  */
 import { watch } from "node:fs";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ const run = (args: string[]) => Bun.spawn([bun, ...args], { cwd: root, stdout: "
 const first = run(["run", "scripts/build.ts"]);
 if ((await first.exited) !== 0) process.exit(1);
 
-process.env.PORT ??= "3001";
+process.env.PORT ??= "3000";
 const server = run(["--watch", "run", "src/server.ts"]);
 
 let timer: ReturnType<typeof setTimeout> | undefined;
