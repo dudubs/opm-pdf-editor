@@ -97,6 +97,14 @@ export const toolbarIcons = {
     strokeLinejoin: "round" as const,
     paths: [{ d: "M6 6l12 12M18 6L6 18", stroke: "primary" as const }],
   },
+  /** Arrow into a tray; the web (dev) page's link to the desktop app's .exe. */
+  opmDownload: {
+    viewBox: "0 0 24 24",
+    strokeWidth: 2,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    paths: [{ d: "M12 4v11M7 11l5 5 5-5M5 20h14", stroke: "primary" as const }],
+  },
   opmMoreTools: {
     viewBox: "0 0 24 24",
     strokeWidth: 2,
@@ -125,6 +133,8 @@ export interface ToolbarHost {
   isFullscreen(): boolean;
   /** Closes the window the way its own close button would (autosave / unsaved prompt first); desktop only. */
   closeWindow(): void;
+  /** Downloads the desktop app (.exe) from the dev server; web page only. */
+  downloadApp(): void;
   /** App state the buttons reflect. */
   canSave(): boolean;
   /**
@@ -269,6 +279,14 @@ export function createToolbar(host: ToolbarHost): Toolbar {
       visible: () => host.desktop,
     });
     cmd({
+      id: "opm:download-app",
+      label: "Download app",
+      icon: "opmDownload",
+      description: "Download the Windows app (.exe); this web page is the development version",
+      action: () => host.downloadApp(),
+      visible: () => !host.desktop,
+    });
+    cmd({
       id: "opm:close",
       label: "Close",
       icon: "opmClose",
@@ -366,6 +384,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
           items: [
             btn("opm-text", "opm:text"),
             ...item.items,
+            btn("opm-download-app", "opm:download-app"),
             btn("opm-close", "opm:close"),
           ],
         };
@@ -409,6 +428,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
           btn("opm-settings", "opm:settings"),
           btn("opm-tablet", "opm:tablet"),
           btn("opm-more", "opm:more-tools", "icon-text"),
+          btn("opm-download-app", "opm:download-app", "icon-text"),
           btn("opm-close", "opm:close"),
         ],
         "end",

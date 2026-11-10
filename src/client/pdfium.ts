@@ -412,6 +412,14 @@ async function closeWindow() {
 const toggleFullscreen = () =>
   setFullscreen(!fullscreen).catch((err) => setStatus(`Fullscreen failed: ${errorText(err)}`, true));
 
+/** Web (dev) page only: saves the desktop app's .exe published by the server. */
+function downloadApp() {
+  const a = document.createElement("a");
+  a.href = "/download/opm-pdf-editor.exe";
+  a.download = "opm-pdf-editor.exe";
+  a.click();
+}
+
 // The bar of the "No PDF open" screen (EmbedPDF's toolbar only exists once a file is mounted).
 const emptyBar = {
   fullscreen: document.getElementById("barFullscreen") as HTMLButtonElement | null,
@@ -423,7 +431,12 @@ const emptyBar = {
 };
 function initEmptyBar() {
   document.getElementById("barOpen")?.addEventListener("click", () => void pickAndOpen());
-  if (!desktop) return;
+  if (!desktop) {
+    const b = document.getElementById("barDownload");
+    b?.removeAttribute("hidden");
+    b?.addEventListener("click", downloadApp);
+    return;
+  }
   const icon = (key: keyof typeof toolbarIcons) =>
     `<svg viewBox="0 0 24 24" aria-hidden="true">${toolbarIcons[key].paths.map((p) => `<path d="${p.d}"/>`).join("")}</svg>`;
   const wire = (id: string, key: keyof typeof toolbarIcons, run: () => void) => {
@@ -452,6 +465,7 @@ toolbar = createToolbar({
   toggleFullscreen: () => void toggleFullscreen(),
   isFullscreen: () => fullscreen,
   closeWindow: () => void closeWindow(),
+  downloadApp,
   canSave: () => !!currentId && dirty && !busy,
   saveState: () =>
     !dirty ? (savedSinceOpen ? "saved" : "unchanged") : desktop && !needsAutosave ? "autosaved" : "unsaved",
