@@ -1,6 +1,6 @@
 // Tablet mode for the PDFium (EmbedPDF) editor — same behaviour as the pdf.js editor's tablet mode:
 //   pen    draws ink; barrel button / eraser end erases the strokes it touches while held
-//   finger scrolls (one finger), pinch-zooms (EmbedPDF's own gesture), double-tap toggles fit-page /
+//   finger scrolls (one finger), a tap on a PDF link follows it, pinch-zooms (EmbedPDF's own gesture), double-tap toggles fit-page /
 //          fit-width, a long press starts a text stamp: lift without moving for text centred on that point at the
 //          default font size, or keep the finger down and drag to draw the box the text will fill
 //   mouse  never draws; it only interacts with existing annotations
@@ -22,6 +22,7 @@ const TABLET_KEY = "tabletMode"; // shared with the pdf.js editor
 const BARREL_BUTTONS = 2 | 32; // barrel button, pen eraser end
 const INK = 15; // PdfAnnotationSubtype.INK
 const STAMP = 13; // PdfAnnotationSubtype.STAMP
+const LINK = 2; // PdfAnnotationSubtype.LINK
 const ERASER_MODE = "opm-eraser";
 const ERASER_RADIUS_PX = 14; // on screen, so it feels the same at any zoom
 
@@ -498,6 +499,30 @@ export function initTablet({
     }, 600);
   }
 
+  /**
+   * A finger tap on a PDF link follows it (URL in a new tab, internal link scrolls to its destination).
+   * EmbedPDF only selects link annotations on click; "Go to Link" is the same call it makes from its menu.
+   */
+  function openLinkAt(clientX: number, clientY: number): boolean {
+    const a = annScope();
+    const p = pointToPage(clientX, clientY);
+    if (!a || !p) return false;
+    const link = (a.getAnnotations({ pageIndex: p.pageIndex }) as any[])
+      .map((t) => t.object)
+      .find(
+        (o) =>
+          o.type === LINK &&
+          o.target &&
+          p.x >= o.rect.origin.x &&
+          p.x <= o.rect.origin.x + o.rect.size.width &&
+          p.y >= o.rect.origin.y &&
+          p.y <= o.rect.origin.y + o.rect.size.height,
+      );
+    if (!link) return false;
+    a.navigateTarget(link.target);
+    return true;
+  }
+
   /** Touch pointers: never draw, scroll with one finger, detect tap gestures. */
   function onTouch(e: PointerEvent) {
     e.stopPropagation();
@@ -594,6 +619,8 @@ export function initTablet({
       const isTap =
         e.timeStamp - down.t < TAP_MAX_MS && Math.hypot(e.clientX - down.x, e.clientY - down.y) < TAP_MAX_MOVE;
       if (!isTap) {
+        lastTap = null;
+      } else if (openLinkAt(e.clientX, e.clientY)) {
         lastTap = null;
       } else if (down.double) {
         lastTap = null;
