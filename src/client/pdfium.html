@@ -56,24 +56,48 @@
       #textStampDialog.with-preview::backdrop { background: transparent; }
       #textStampDialog.with-preview .buttons { flex-wrap: wrap; }
       html.tablet #textStampDialog button { min-height: 40px; }
-      /* Preferences dialog (desktop). */
-      #settingsDialog { border: 1px solid #8886; border-radius: 10px; padding: 16px;
-        width: min(420px, calc(100vw - 32px)); background: Canvas; color: CanvasText; }
+      /* Preferences dialog (desktop): category list on the left, one category's settings on the right.
+         `.compact` (set from the script on tablets / narrow windows) turns the list into a row of tabs. */
+      #settingsDialog { border: 1px solid #8886; border-radius: 10px; padding: 0; overflow: hidden;
+        width: min(640px, calc(100vw - 32px)); height: min(440px, calc(100vh - 32px));
+        background: Canvas; color: CanvasText; }
+      #settingsDialog[open] { display: flex; flex-direction: column; }
       #settingsDialog::backdrop { background: rgba(0, 0, 0, 0.4); }
-      #settingsDialog h3 { margin: 0 0 12px; font-size: 15px; }
-      #settingsDialog label { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
-      #settingsDialog input[type="checkbox"], #settingsDialog input[type="radio"] { margin-top: 3px; width: 16px; height: 16px; }
-      #settingsDialog fieldset { border: 0; border-top: 1px solid #8884; margin: 12px 0 0; padding: 4px 0 0;
-        display: flex; flex-direction: column; gap: 8px; }
-      #settingsDialog fieldset fieldset { margin-top: 8px; }
+      #settingsDialog [hidden] { display: none !important; }
+      #settingsDialog header { padding: 12px 18px; border-bottom: 1px solid #8884; }
+      #settingsDialog h3 { margin: 0; font-size: 15px; }
+      #settingsDialog h4 { margin: 0 0 6px; font-size: 13px; }
+      #settingsDialog .body { flex: 1; display: flex; min-height: 0; }
+      #settingsDialog nav { display: flex; flex-direction: column; gap: 2px; width: 140px; flex: none;
+        padding: 10px; border-right: 1px solid #8884; box-sizing: border-box; }
+      #settingsDialog nav button { text-align: left; border: 0; background: transparent; color: inherit;
+        padding: 7px 10px; border-radius: 6px; cursor: pointer; }
+      #settingsDialog nav button:hover { background: #8882; }
+      #settingsDialog nav button[aria-selected="true"] { background: #8884; font-weight: 600; }
+      #settingsDialog .panes { flex: 1; min-width: 0; overflow: auto; padding: 14px 18px; }
+      #settingsDialog label { cursor: pointer; }
+      #settingsDialog .switch, #settingsDialog .checks label { display: flex; align-items: flex-start; gap: 10px; }
+      #settingsDialog input[type="checkbox"] { margin: 3px 0 0; width: 16px; height: 16px; flex: none; }
+      #settingsDialog fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
       #settingsDialog fieldset[disabled] { opacity: 0.45; }
-      #settingsDialog legend { font-size: 12px; opacity: 0.7; padding: 0 6px 0 0; margin-bottom: 4px; }
-      #settingsDialog small { display: block; opacity: 0.7; margin-top: 2px; }
-      #settingsDialog fieldset[hidden] { display: none; }
-      #settingsDialog .row { margin-top: 6px; }
-      #settingsDialog .buttons { display: flex; justify-content: flex-end; margin-top: 14px; }
+      #settingsDialog fieldset[disabled] label { cursor: default; }
+      #settingsDialog .field { display: grid; grid-template-columns: 140px 1fr; gap: 4px 14px; align-items: start;
+        margin-top: 12px; padding-top: 12px; border-top: 1px solid #8883; }
+      #settingsDialog .field .name { font-size: 13px; padding-top: 3px; }
+      #settingsDialog .checks { display: flex; flex-direction: column; gap: 8px; }
+      #settingsDialog select { font: inherit; width: 100%; padding: 4px 6px; box-sizing: border-box; }
+      #settingsDialog small { display: block; opacity: 0.7; margin-top: 4px; }
+      #settingsDialog small:empty { display: none; }
+      #settingsDialog .switch small { margin-top: 2px; }
+      #settingsDialog .group + .group { margin-top: 16px; padding-top: 14px; border-top: 1px solid #8883; }
+      #settingsDialog .row { margin-top: 8px; }
+      #settingsDialog .buttons { display: flex; justify-content: flex-end; padding: 10px 18px; border-top: 1px solid #8884; }
       #settingsDialog button { font: inherit; padding: 6px 16px; }
       html.tablet #settingsDialog button { min-height: 40px; }
+      #settingsDialog.compact .body { flex-direction: column; }
+      #settingsDialog.compact nav { flex-direction: row; width: auto; overflow-x: auto; padding: 6px 10px;
+        border-right: 0; border-bottom: 1px solid #8884; }
+      #settingsDialog.compact .field { grid-template-columns: 1fr; }
     </style>
   </head>
   <body>
@@ -100,68 +124,87 @@
       </div>
     </div>
     <dialog id="settingsDialog" aria-labelledby="settingsTitle">
-      <h3 id="settingsTitle">Preferences</h3>
-      <label>
-        <input type="checkbox" id="settingsAutosave" />
-        <span>
-          Save changes automatically
-          <small>Keeps your edits safe without asking. The options below say when and where.</small>
-        </span>
-      </label>
-      <fieldset id="settingsAutosaveOptions">
-        <fieldset>
-        <legend>Save when</legend>
-        <label><input type="checkbox" id="settingsOnPage" /><span>Moving to another page</span></label>
-        <label><input type="checkbox" id="settingsOnClose" /><span>Closing the window or opening another file</span></label>
-        </fieldset>
-        <fieldset>
-        <legend>Save to</legend>
-        <label>
-          <input type="radio" name="autosaveTarget" value="temp" />
-          <span>Temporary folder<small>The PDF itself changes only when you press Save.</small></span>
-        </label>
-        <label>
-          <input type="radio" name="autosaveTarget" value="sidecar" />
-          <span>Backup file next to the PDF (.pdf.bak)<small>The PDF itself changes only when you press Save.</small></span>
-        </label>
-        <label>
-          <input type="radio" name="autosaveTarget" value="direct" />
-          <span>Directly to the PDF (default)<small>Overwrites the file each time.</small></span>
-        </label>
-        </fieldset>
-      </fieldset>
-      <fieldset id="settingsRecoveryOptions">
-        <legend>After a crash, unsaved edits</legend>
-        <label><input type="radio" name="autosaveRecovery" value="auto" /><span>Open automatically</span></label>
-        <label><input type="radio" name="autosaveRecovery" value="ask" /><span>Ask me first</span></label>
-        <label><input type="radio" name="autosaveRecovery" value="off" /><span>Ignore them</span></label>
-      </fieldset>
-      <fieldset id="settingsOpenFit">
-        <legend>When a file opens, show it at</legend>
-        <label><input type="radio" name="openFit" value="width" /><span>Fit width</span></label>
-        <label><input type="radio" name="openFit" value="page" /><span>Fit page (default)</span></label>
-        <label>
-          <input type="radio" name="openFit" value="lastFit" />
-          <span>Last fit used<small>Fit width or fit page, whichever you chose last; a manual zoom does not count.</small></span>
-        </label>
-        <label>
-          <input type="radio" name="openFit" value="lastDoc" />
-          <span>Where the last document was left<small>The same zoom, manual or fit, as when you last had a file open.</small></span>
-        </label>
-      </fieldset>
-      <fieldset id="settingsDefaultApp" hidden>
-        <legend>Default PDF app</legend>
-        <div id="settingsDefaultAppStatus"></div>
-        <div class="row"><button id="settingsDefaultAppButton" type="button"></button></div>
-        <small id="settingsDefaultAppHint"></small>
-      </fieldset>
-      <fieldset id="settingsUpdate" hidden>
-        <legend>App update</legend>
-        <div id="settingsUpdateStatus"></div>
-        <div class="row"><button id="settingsUpdateButton" type="button"></button></div>
-        <small id="settingsUpdateHint"></small>
-      </fieldset>
-      <div class="buttons"><button id="settingsClose" type="button">Close</button></div>
+      <header><h3 id="settingsTitle">Preferences</h3></header>
+      <div class="body">
+        <nav id="settingsNav" role="tablist" aria-label="Preferences sections" aria-orientation="vertical">
+          <button type="button" role="tab" id="settingsTab-saving" data-tab="saving" aria-controls="settingsPane-saving">Saving</button>
+          <button type="button" role="tab" id="settingsTab-viewing" data-tab="viewing" aria-controls="settingsPane-viewing">Viewing</button>
+          <button type="button" role="tab" id="settingsTab-app" data-tab="app" aria-controls="settingsPane-app" hidden>App</button>
+        </nav>
+        <div class="panes">
+          <section class="pane" id="settingsPane-saving" role="tabpanel" aria-labelledby="settingsTab-saving">
+            <label class="switch">
+              <input type="checkbox" id="settingsAutosave" autofocus />
+              <span>
+                Save changes automatically
+                <small>Keeps your edits safe without asking. The options below say when and where.</small>
+              </span>
+            </label>
+            <fieldset id="settingsAutosaveOptions">
+              <div class="field">
+                <div class="name">Save when</div>
+                <div class="ctl checks">
+                  <label><input type="checkbox" id="settingsOnPage" /><span>Moving to another page</span></label>
+                  <label><input type="checkbox" id="settingsOnClose" /><span>Closing the window or opening another file</span></label>
+                </div>
+              </div>
+              <div class="field">
+                <label class="name" for="settingsTarget">Save to</label>
+                <div class="ctl">
+                  <select id="settingsTarget">
+                    <option value="direct" data-hint="Overwrites the file each time.">Directly to the PDF (default)</option>
+                    <option value="sidecar" data-hint="A .pdf.bak file beside the PDF. The PDF itself changes only when you press Save.">Backup file next to the PDF</option>
+                    <option value="temp" data-hint="The PDF itself changes only when you press Save.">Temporary folder</option>
+                  </select>
+                  <small class="hint"></small>
+                </div>
+              </div>
+              <fieldset id="settingsRecoveryOptions" class="field">
+                <label class="name" for="settingsRecovery">After a crash</label>
+                <div class="ctl">
+                  <select id="settingsRecovery">
+                    <option value="auto" data-hint="Unsaved edits open again by themselves the next time the file is opened.">Open unsaved edits automatically</option>
+                    <option value="ask" data-hint="You choose whether to restore them.">Ask me first</option>
+                    <option value="off" data-hint="The unsaved copy is ignored.">Ignore them</option>
+                  </select>
+                  <small class="hint"></small>
+                </div>
+              </fieldset>
+            </fieldset>
+          </section>
+
+          <section class="pane" id="settingsPane-viewing" role="tabpanel" aria-labelledby="settingsTab-viewing" hidden>
+            <div class="field">
+              <label class="name" for="settingsOpenFit">When a file opens, show it at</label>
+              <div class="ctl">
+                <select id="settingsOpenFit">
+                  <option value="width">Fit width</option>
+                  <option value="page">Fit page (default)</option>
+                  <option value="lastFit" data-hint="Fit width or fit page, whichever you chose last; a manual zoom does not count.">Last fit used</option>
+                  <option value="lastDoc" data-hint="The same zoom, manual or fit, as when you last had a file open.">Where the last document was left</option>
+                </select>
+                <small class="hint"></small>
+              </div>
+            </div>
+          </section>
+
+          <section class="pane" id="settingsPane-app" role="tabpanel" aria-labelledby="settingsTab-app" hidden>
+            <div class="group" id="settingsDefaultApp" hidden>
+              <h4>Default PDF app</h4>
+              <div id="settingsDefaultAppStatus"></div>
+              <div class="row"><button id="settingsDefaultAppButton" type="button"></button></div>
+              <small id="settingsDefaultAppHint"></small>
+            </div>
+            <div class="group" id="settingsUpdate" hidden>
+              <h4>App update</h4>
+              <div id="settingsUpdateStatus"></div>
+              <div class="row"><button id="settingsUpdateButton" type="button"></button></div>
+              <small id="settingsUpdateHint"></small>
+            </div>
+          </section>
+        </div>
+      </div>
+      <footer class="buttons"><button id="settingsClose" type="button">Close</button></footer>
     </dialog>
     <div id="status" role="status"></div>
     <script type="module" src="/assets/pdfium.js"></script>

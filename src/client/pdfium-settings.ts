@@ -1,4 +1,5 @@
-// App preferences (desktop): a small dialog opened from the toolbar's gear button / Ctrl+,.
+// App preferences (desktop): a dialog opened from the toolbar's gear button / Ctrl+,. A category list on the
+// left (Saving / Viewing / App) picks which settings show on the right; on tablets it is a row of tabs.
 //
 // Autosave options:
 //   autosave  master switch
@@ -92,6 +93,51 @@ function syncDisabled(dialog: HTMLDialogElement) {
   if (recovery) recovery.toggleAttribute("disabled", !settings.autosave || settings.target === "direct");
 }
 
+/** Shows the chosen option's explanation (its `data-hint`) under each dropdown. */
+function syncHints(dialog: HTMLDialogElement) {
+  dialog.querySelectorAll<HTMLSelectElement>("select").forEach((select) => {
+    const hint = select.parentElement?.querySelector<HTMLElement>(".hint");
+    if (hint) hint.textContent = select.selectedOptions[0]?.dataset.hint ?? "";
+  });
+}
+
+// ---- Categories ----
+// The dialog shows one category at a time (Saving / Viewing / App). "App" holds the two desktop-only sections
+// and is hidden while neither is available (browser build).
+
+type Tab = "saving" | "viewing" | "app";
+let currentTab: Tab = "saving";
+
+const tabButtons = (dialog: HTMLDialogElement) => [...dialog.querySelectorAll<HTMLButtonElement>("#settingsNav [data-tab]")];
+
+function selectTab(dialog: HTMLDialogElement, tab: Tab) {
+  const buttons = tabButtons(dialog);
+  const wanted = buttons.find((b) => b.dataset.tab === tab && !b.hidden);
+  currentTab = (wanted ? tab : "saving") as Tab;
+  for (const b of buttons) {
+    const selected = b.dataset.tab === currentTab;
+    b.setAttribute("aria-selected", String(selected));
+    b.tabIndex = selected ? 0 : -1;
+    const pane = dialog.querySelector<HTMLElement>(`#settingsPane-${b.dataset.tab}`);
+    if (pane) pane.hidden = !selected;
+  }
+}
+
+/** Shows the "App" category only when one of its sections is available. */
+function syncAppTab(dialog: HTMLDialogElement) {
+  const tab = dialog.querySelector<HTMLElement>("#settingsTab-app");
+  if (!tab) return;
+  tab.hidden = !!dialog.querySelector("#settingsDefaultApp")?.hasAttribute("hidden") && !!dialog.querySelector("#settingsUpdate")?.hasAttribute("hidden");
+  selectTab(dialog, currentTab);
+}
+
+/** Phones, tablets and narrow windows: the category list becomes a row of tabs. */
+function layoutDialog(dialog: HTMLDialogElement) {
+  const compact = document.documentElement.classList.contains("tablet") || window.matchMedia("(max-width: 560px)").matches;
+  dialog.classList.toggle("compact", compact);
+  dialog.querySelector("#settingsNav")?.setAttribute("aria-orientation", compact ? "horizontal" : "vertical");
+}
+
 // ---- Default PDF app (Windows desktop) ----
 // Windows does not let an app change the default silently, so the button opens Windows' "Default apps"
 // page and the user picks there. Before every switch the current handler is read again: when it is not
@@ -138,6 +184,7 @@ function renderDefaultApp(dialog: HTMLDialogElement, current: PdfApp | null, sup
   const group = dialog.querySelector<HTMLElement>("#settingsDefaultApp");
   if (!group) return;
   group.hidden = !supported;
+  syncAppTab(dialog);
   if (!supported) return;
   const status = group.querySelector<HTMLElement>("#settingsDefaultAppStatus")!;
   const button = group.querySelector<HTMLButtonElement>("#settingsDefaultAppButton")!;
@@ -211,6 +258,7 @@ function renderUpdate(dialog: HTMLDialogElement) {
   const group = dialog.querySelector<HTMLElement>("#settingsUpdate");
   if (!group) return;
   group.hidden = !updateSupported;
+  syncAppTab(dialog);
   if (!updateSupported) return;
   const status = group.querySelector<HTMLElement>("#settingsUpdateStatus")!;
   const button = group.querySelector<HTMLButtonElement>("#settingsUpdateButton")!;
@@ -317,8 +365,7 @@ async function startUpdateCheck() {
   await checkForUpdate();
 }
 
-const radio = (dialog: HTMLDialogElement, name: string, value: string) =>
-  dialog.querySelector<HTMLInputElement>(`input[name="${name}"][value="${value}"]`);
+const select = (dialog: HTMLDialogElement, id: string) => dialog.querySelector<HTMLSelectElement>(`#${id}`)!;
 
 /** Shows the preferences dialog. */
 export function openSettings() {
@@ -327,13 +374,13 @@ export function openSettings() {
   dialog.querySelector<HTMLInputElement>("#settingsAutosave")!.checked = settings.autosave;
   dialog.querySelector<HTMLInputElement>("#settingsOnPage")!.checked = settings.onPage;
   dialog.querySelector<HTMLInputElement>("#settingsOnClose")!.checked = settings.onClose;
-  const target = radio(dialog, "autosaveTarget", settings.target);
-  if (target) target.checked = true;
-  const recovery = radio(dialog, "autosaveRecovery", settings.recovery);
-  if (recovery) recovery.checked = true;
-  const openFit = radio(dialog, "openFit", settings.openFit);
-  if (openFit) openFit.checked = true;
+  select(dialog, "settingsTarget").value = settings.target;
+  select(dialog, "settingsRecovery").value = settings.recovery;
+  select(dialog, "settingsOpenFit").value = settings.openFit;
   syncDisabled(dialog);
+  syncHints(dialog);
+  layoutDialog(dialog);
+  syncAppTab(dialog); // also shows the category chosen last time
   awaiting = null;
   dialog.showModal();
   void refreshDefaultApp();
@@ -350,10 +397,31 @@ export function initSettings(hooks?: { confirmRestart?: () => Promise<boolean> }
   on("#settingsAutosave", (el) => update({ autosave: el.checked }));
   on("#settingsOnPage", (el) => update({ onPage: el.checked }));
   on("#settingsOnClose", (el) => update({ onClose: el.checked }));
-  on('input[name="autosaveTarget"]', (el) => el.checked && update({ target: el.value as AutosaveTarget }));
-  on('input[name="autosaveRecovery"]', (el) => el.checked && update({ recovery: el.value as RecoveryMode }));
-  on('input[name="openFit"]', (el) => el.checked && update({ openFit: el.value as OpenFit }));
-  dialog.addEventListener("change", () => syncDisabled(dialog));
+  const onSelect = (id: string, fn: (value: string) => void) =>
+    select(dialog, id).addEventListener("change", (e) => fn((e.target as HTMLSelectElement).value));
+  onSelect("settingsTarget", (value) => update({ target: value as AutosaveTarget }));
+  onSelect("settingsRecovery", (value) => update({ recovery: value as RecoveryMode }));
+  onSelect("settingsOpenFit", (value) => update({ openFit: value as OpenFit }));
+  dialog.addEventListener("change", () => {
+    syncDisabled(dialog);
+    syncHints(dialog);
+  });
+  const nav = dialog.querySelector<HTMLElement>("#settingsNav")!;
+  nav.addEventListener("click", (e) => {
+    const tab = (e.target as HTMLElement).closest<HTMLElement>("[data-tab]")?.dataset.tab as Tab | undefined;
+    if (tab) selectTab(dialog, tab);
+  });
+  // Arrow keys / Home / End move between the categories, as on any tab list.
+  nav.addEventListener("keydown", (e) => {
+    const shown = tabButtons(dialog).filter((b) => !b.hidden);
+    const i = shown.findIndex((b) => b.dataset.tab === currentTab);
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    const next = e.key === "Home" ? shown[0] : e.key === "End" ? shown[shown.length - 1] : step ? shown[(i + step + shown.length) % shown.length] : undefined;
+    if (!next) return;
+    e.preventDefault();
+    selectTab(dialog, next.dataset.tab as Tab);
+    next.focus();
+  });
   defaultAppDialog = dialog;
   dialog.querySelector("#settingsDefaultAppButton")?.addEventListener("click", () => void switchDefaultApp());
   dialog.querySelector("#settingsUpdateButton")?.addEventListener("click", onUpdateButton);
