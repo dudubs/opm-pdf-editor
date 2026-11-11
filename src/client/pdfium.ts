@@ -522,8 +522,15 @@ async function startDesktop(d: NonNullable<typeof desktop>) {
   // The window's close button (beforeunload does not fire for it): autosave when enabled, otherwise the
   // unsaved-changes prompt. The close is held while saving, then the window is destroyed explicitly.
   const win = getCurrentWindow();
+  // The shell un-fullscreens a window when the screen gets split and restores it afterwards; follow it (not saved).
+  await listen<boolean>("window-fullscreen", ({ payload }) => {
+    fullscreen = payload;
+    toolbar?.refresh();
+    emptyBar.update();
+  });
   // Restore the fullscreen state the user left the app in. The saved flag is not rewritten here (it already says so).
-  if (isFullscreenSaved()) {
+  // Extra windows (opened for a file from Explorer) are not part of that: they join the split.
+  if (win.label === "main" && isFullscreenSaved()) {
     try {
       await win.setFullscreen(true);
       fullscreen = true;

@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: native open/save/confirm dialogs, reading/writing the files the user picks, window title + close handling.",
+  "description": "Main window and the extra windows (win-*): native open/save/confirm dialogs, reading/writing the files the user picks, window title + close handling.",
   "windows": [
-    "main"
+    "main",
+    "win-*"
   ],
   "permissions": [
     "core:default",

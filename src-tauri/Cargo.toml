@@ -21,6 +21,6 @@ serde_json = "1"
 ureq = { version = "2", default-features = false }
 sha2 = "0.10"
 
-# Asks Windows which app opens .pdf files (AssocQueryStringW).
+# Asks Windows which app opens .pdf files (AssocQueryStringW); window frame measuring for the split (tiling.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Shell"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }

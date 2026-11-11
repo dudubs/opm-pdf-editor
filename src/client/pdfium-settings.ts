@@ -10,6 +10,9 @@
 //   openFit   zoom a file opens at: fit-width, fit-page, the last fit mode used, or the zoom last left
 //   mouseGestures  the finger gestures also work with the mouse: Ctrl+double-click toggles fit, Ctrl+press-and-hold stamps text
 //   pasteAt   where Ctrl+V puts copied annotations: at the mouse, at their original position, or centred in the view
+//   openIn    desktop: what opening another PDF from Explorer does while the app runs: replace the file in the current window
+//             ("single", default) or open it in a new window ("multi"; the first four windows split the screen, see tiling.rs)
+//   raiseTogether  desktop: focusing one of the split windows brings the others to the front too (default on)
 // Plus two desktop sections that keep no settings: "Default PDF app" and "App update" (from the LAN build server).
 // Stored as one JSON object in localStorage (`opmSettings`); the drawing-style prefs have their own key
 // (see pdfium-prefs.ts).
@@ -20,6 +23,7 @@ export type AutosaveTarget = "temp" | "sidecar" | "direct";
 export type RecoveryMode = "auto" | "ask" | "off";
 export type OpenFit = "width" | "page" | "lastFit" | "lastDoc";
 export type PasteAt = "mouse" | "same" | "view";
+export type OpenIn = "single" | "multi";
 
 interface Settings {
   autosave: boolean;
@@ -32,6 +36,10 @@ interface Settings {
   mouseGestures: boolean;
   /** Where pasted annotations land (Ctrl+V): under the mouse, at the position they were copied from, or in the middle of the view. */
   pasteAt: PasteAt;
+  /** A PDF opened from Explorer while the app runs: shown in the current window, or in a new one. */
+  openIn: OpenIn;
+  /** Split windows come to the front together (also restoring minimised ones). */
+  raiseTogether: boolean;
   /** Last fullscreen state of the desktop window; restored at launch (no dialog control). */
   fullscreen: boolean;
   /** The app that opened .pdf files before this one took over (no dialog control; see "Default PDF app"). */
@@ -42,8 +50,9 @@ const TARGETS: AutosaveTarget[] = ["temp", "sidecar", "direct"];
 const RECOVERIES: RecoveryMode[] = ["auto", "ask", "off"];
 const OPEN_FITS: OpenFit[] = ["width", "page", "lastFit", "lastDoc"];
 const PASTE_ATS: PasteAt[] = ["mouse", "same", "view"];
+const OPEN_INS: OpenIn[] = ["single", "multi"];
 
-const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", mouseGestures: false, pasteAt: "mouse", fullscreen: false, previousPdfApp: null });
+const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", mouseGestures: false, pasteAt: "mouse", openIn: "single", raiseTogether: true, fullscreen: false, previousPdfApp: null });
 
 /** Unknown / missing / wrongly typed keys fall back to the defaults (so old `{autosave}` data still loads). */
 function load(): Settings {
@@ -60,6 +69,8 @@ function load(): Settings {
         openFit: OPEN_FITS.includes(p.openFit) ? p.openFit : d.openFit,
         mouseGestures: typeof p.mouseGestures === "boolean" ? p.mouseGestures : d.mouseGestures,
         pasteAt: PASTE_ATS.includes(p.pasteAt) ? p.pasteAt : d.pasteAt,
+        openIn: OPEN_INS.includes(p.openIn) ? p.openIn : d.openIn,
+        raiseTogether: typeof p.raiseTogether === "boolean" ? p.raiseTogether : d.raiseTogether,
         fullscreen: typeof p.fullscreen === "boolean" ? p.fullscreen : d.fullscreen,
         previousPdfApp:
           typeof p.previousPdfApp?.name === "string" && typeof p.previousPdfApp?.exe === "string"
@@ -72,6 +83,10 @@ function load(): Settings {
 }
 
 let settings = load();
+// Every window of the app shares this storage; pick up what another window changed.
+window.addEventListener("storage", (e) => {
+  if (e.key === KEY) settings = load();
+});
 
 export const isAutosaveEnabled = () => settings.autosave;
 export const autosaveOnPage = () => settings.autosave && settings.onPage;
@@ -93,7 +108,7 @@ export const isFullscreenSaved = () => settings.fullscreen;
 export const setFullscreenSaved = (fullscreen: boolean) => update({ fullscreen });
 
 function update(patch: Partial<Settings>) {
-  settings = { ...settings, ...patch };
+  settings = { ...load(), ...patch }; // re-read first: another window may have saved since
   try {
     localStorage.setItem(KEY, JSON.stringify(settings));
   } catch {}
@@ -143,7 +158,7 @@ function selectTab(dialog: HTMLDialogElement, tab: Tab) {
 function syncAppTab(dialog: HTMLDialogElement) {
   const tab = dialog.querySelector<HTMLElement>("#settingsTab-app");
   if (!tab) return;
-  tab.hidden = !!dialog.querySelector("#settingsDefaultApp")?.hasAttribute("hidden") && !!dialog.querySelector("#settingsUpdate")?.hasAttribute("hidden");
+  tab.hidden = ["#settingsWindows", "#settingsDefaultApp", "#settingsUpdate"].every((id) => dialog.querySelector(id)?.hasAttribute("hidden"));
   selectTab(dialog, currentTab);
 }
 
@@ -381,6 +396,15 @@ async function startUpdateCheck() {
   await checkForUpdate();
 }
 
+/** Tells the Rust shell the window preferences (own window per file, raise split windows together). */
+async function sendWindowPrefs() {
+  try {
+    await call("set_window_prefs", { multi: settings.openIn === "multi", raiseTogether: settings.raiseTogether });
+  } catch (err) {
+    console.error(err);
+  }
+}
+
 const select = (dialog: HTMLDialogElement, id: string) => dialog.querySelector<HTMLSelectElement>(`#${id}`)!;
 
 /** Shows the preferences dialog. */
@@ -395,6 +419,8 @@ export function openSettings() {
   select(dialog, "settingsOpenFit").value = settings.openFit;
   dialog.querySelector<HTMLInputElement>("#settingsMouseGestures")!.checked = settings.mouseGestures;
   select(dialog, "settingsPasteAt").value = settings.pasteAt;
+  select(dialog, "settingsOpenIn").value = settings.openIn;
+  dialog.querySelector<HTMLInputElement>("#settingsRaiseTogether")!.checked = settings.raiseTogether;
   syncDisabled(dialog);
   syncHints(dialog);
   layoutDialog(dialog);
@@ -416,12 +442,26 @@ export function initSettings(hooks?: { confirmRestart?: () => Promise<boolean> }
   on("#settingsOnPage", (el) => update({ onPage: el.checked }));
   on("#settingsOnClose", (el) => update({ onClose: el.checked }));
   on("#settingsMouseGestures", (el) => update({ mouseGestures: el.checked }));
+  on("#settingsRaiseTogether", (el) => {
+    update({ raiseTogether: el.checked });
+    void sendWindowPrefs();
+  });
   const onSelect = (id: string, fn: (value: string) => void) =>
     select(dialog, id).addEventListener("change", (e) => fn((e.target as HTMLSelectElement).value));
   onSelect("settingsTarget", (value) => update({ target: value as AutosaveTarget }));
   onSelect("settingsRecovery", (value) => update({ recovery: value as RecoveryMode }));
   onSelect("settingsOpenFit", (value) => update({ openFit: value as OpenFit }));
   onSelect("settingsPasteAt", (value) => update({ pasteAt: value as PasteAt }));
+  onSelect("settingsOpenIn", (value) => {
+    update({ openIn: value as OpenIn });
+    void sendWindowPrefs();
+  });
+  // Desktop only: the Rust shell decides whether a second launch opens a window, so it has to be told (also at startup).
+  if ("__TAURI_INTERNALS__" in window) {
+    dialog.querySelector<HTMLElement>("#settingsWindows")?.removeAttribute("hidden");
+    syncAppTab(dialog);
+    void sendWindowPrefs();
+  }
   dialog.addEventListener("change", () => {
     syncDisabled(dialog);
     syncHints(dialog);

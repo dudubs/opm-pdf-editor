@@ -258,6 +258,26 @@
           </section>
 
           <section class="pane" id="settingsPane-app" role="tabpanel" aria-labelledby="settingsTab-app" hidden>
+            <div class="group" id="settingsWindows" hidden>
+              <h4>Windows</h4>
+              <div class="field">
+                <label class="name" for="settingsOpenIn">Opening a PDF from Explorer while the app is running</label>
+                <div class="ctl">
+                  <select id="settingsOpenIn">
+                    <option value="single" data-hint="The file replaces the one in the window you used last (after the usual unsaved-changes handling).">Open in the current window (default)</option>
+                    <option value="multi" data-hint="Each file opens in a new window. Up to four windows share the screen (two side by side, then a left half with two on the right, then a 2x2 grid); the fifth and later open at the regular size. When you close windows the rest re-split, and the last one returns to the size it had before.">Open in a new window, splitting the screen</option>
+                  </select>
+                  <small class="hint"></small>
+                </div>
+              </div>
+              <label class="switch" style="margin-top: 14px">
+                <input type="checkbox" id="settingsRaiseTogether" />
+                <span>
+                  Bring all split windows to the front together
+                  <small>Clicking, or restoring from the taskbar, one of the windows that share the screen also brings the others up (and restores any you minimised). Only applies while two or more windows are split.</small>
+                </span>
+              </label>
+            </div>
             <div class="group" id="settingsDefaultApp" hidden>
               <h4>Default PDF app</h4>
               <div id="settingsDefaultAppStatus"></div>

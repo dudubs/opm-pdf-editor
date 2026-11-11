@@ -5,13 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_fs::FsExt;
 
-/// PDF paths the app was started with (file association / "open with" / command line), waiting for
-/// the page to collect them with `take_launch_paths`.
-#[derive(Default)]
-struct LaunchPaths(Mutex<Vec<String>>);
+mod tiling;
+
+use tiling::{LaunchPaths, Windows};
 
 /// Picks the existing `.pdf` files out of a command line (the program name must already be removed),
 /// resolving relative paths against `cwd`. Each one is also added to the fs scope: files the user
@@ -32,9 +31,18 @@ fn pdf_paths(app: &AppHandle, args: impl Iterator<Item = String>, cwd: Option<&P
         .collect()
 }
 
+/// PDF paths a window was started with (file association / "open with" / command line, or the file a
+/// new window was opened for), taken by that window's page once.
 #[tauri::command]
-fn take_launch_paths(state: State<LaunchPaths>) -> Vec<String> {
-    std::mem::take(&mut *state.0.lock().unwrap())
+fn take_launch_paths(window: tauri::WebviewWindow, state: State<LaunchPaths>) -> Vec<String> {
+    state.0.lock().unwrap().remove(window.label()).unwrap_or_default()
+}
+
+/// The window preferences (see `tiling.rs`): open each file in its own window, and raise the split windows
+/// together. Every page sends them at startup and when they change.
+#[tauri::command]
+fn set_window_prefs(app: AppHandle, multi: bool, raise_together: bool) {
+    tiling::set_prefs(&app, multi, raise_together);
 }
 
 // ---------- autosave / crash recovery ----------
@@ -837,27 +845,28 @@ fn main() {
         // command line to the running window instead of starting a new process.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             let paths = pdf_paths(app, argv.into_iter().skip(1), Some(Path::new(&cwd)));
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
-            if !paths.is_empty() {
-                let _ = app.emit("open-paths", paths);
-            }
+            tiling::activate(app, paths);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         // Must come after the fs plugin: persists the scope that dialogs grant.
         .plugin(tauri_plugin_persisted_scope::init())
         .manage(LaunchPaths::default())
+        .manage(Windows::default())
         .manage(InstalledUpdate::default())
         .setup(|app| {
             let paths = pdf_paths(app.handle(), std::env::args().skip(1), None);
-            *app.state::<LaunchPaths>().0.lock().unwrap() = paths;
+            app.state::<LaunchPaths>().0.lock().unwrap().insert("main".into(), paths);
             Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            WindowEvent::Focused(true) => tiling::window_focused(window.app_handle(), window.label()),
+            WindowEvent::Destroyed => tiling::window_closed(window.app_handle(), window.label()),
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             take_launch_paths,
+            set_window_prefs,
             autosave_write,
             autosave_find,
             autosave_read,
