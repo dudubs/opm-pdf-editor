@@ -6,7 +6,7 @@
 //   onClose   save when the window closes / another file replaces the open one
 //   target    where autosave writes: the OS temp folder, a `<name>.pdf.bak` beside the file, or the file itself
 //   recovery  what to do at open / launch when a crash left a newer autosave copy behind
-//   openFit   zoom a file opens at: fit-width, fit-page, the last fit mode used, or the zoom last left (default)
+//   openFit   zoom a file opens at: fit-width, fit-page, the last fit mode used, or the zoom last left
 // Stored as one JSON object in localStorage (`opmSettings`); the drawing-style prefs have their own key
 // (see pdfium-prefs.ts).
 
@@ -33,7 +33,7 @@ const TARGETS: AutosaveTarget[] = ["temp", "sidecar", "direct"];
 const RECOVERIES: RecoveryMode[] = ["auto", "ask", "off"];
 const OPEN_FITS: OpenFit[] = ["width", "page", "lastFit", "lastDoc"];
 
-const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "lastDoc", fullscreen: false, previousPdfApp: null });
+const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", fullscreen: false, previousPdfApp: null });
 
 /** Unknown / missing / wrongly typed keys fall back to the defaults (so old `{autosave}` data still loads). */
 function load(): Settings {
