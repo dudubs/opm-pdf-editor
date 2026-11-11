@@ -142,23 +142,48 @@ export function initTablet({
   }
 
   /**
-   * Existing ink is rendered as SVG paths that grab the press (to select it) before the ink tool sees it,
-   * so a stroke starting on old ink would not draw. While a pen is in range (hover precedes touch) those
-   * paths are made transparent to pointer events; the first mouse movement turns that off again.
+   * Existing ink is rendered as SVG paths, and text / image stamps as a wrapper div + image, that grab the
+   * press (to select it) before the ink tool sees it, so a stroke starting on old ink or on a stamp would
+   * not draw. While a pen is in range (hover precedes touch) the SVG paths and the stamps are made
+   * transparent to pointer events; the first mouse movement turns that off again.
+   * Outside tablet mode every pointer draws while an ink tool is active, so there the stamps (only) are
+   * transparent for as long as the tool is: a press on a stamp then inks instead of selecting / moving it
+   * (switch to the pointer tool to select it).
    */
   const PEN_CLASS = "opm-pen";
+  const DRAW_CLASS = "opm-draw";
+  const STAMP_SEL = "#document-content [data-no-interaction] img, #document-content [data-no-interaction] div:has(> img)";
+  function ensurePassStyle() {
+    const root = shadow();
+    if (!root || root.getElementById("opm-pen-style")) return;
+    const style = document.createElement("style");
+    style.id = "opm-pen-style";
+    const stamps = (cls: string) =>
+      STAMP_SEL.split(", ")
+        .map((s) => `:host(.${cls}) ${s}`)
+        .join(", ");
+    style.textContent =
+      `:host(.${PEN_CLASS}) #document-content svg * { pointer-events: none !important; }\n` +
+      `${stamps(PEN_CLASS)}, ${stamps(DRAW_CLASS)} { pointer-events: none !important; }`;
+    root.append(style);
+  }
   function setPenPassThrough(on: boolean) {
     if (!viewer) return;
-    if (on) {
-      const root = shadow();
-      if (root && !root.getElementById("opm-pen-style")) {
-        const style = document.createElement("style");
-        style.id = "opm-pen-style";
-        style.textContent = `:host(.${PEN_CLASS}) #document-content svg * { pointer-events: none !important; }`;
-        root.append(style);
-      }
-    }
+    if (on) ensurePassStyle();
     viewer.classList.toggle(PEN_CLASS, on);
+  }
+  const isInkTool = (id: string | null) => id === "ink" || id === "inkHighlighter";
+  /** Non-tablet: while an ink tool is active, stamps let the press through to it. */
+  function syncDrawPassThrough(toolId: string | null = activeToolId()) {
+    if (!viewer) return;
+    const on = !tablet && isInkTool(toolId);
+    if (on) ensurePassStyle();
+    viewer.classList.toggle(DRAW_CLASS, on);
+    // A stamp left selected would keep its move handle (and so the press) above the ink tool.
+    if (on) {
+      const a = annScope();
+      if (a?.getSelectedAnnotation?.()) a.deselectAnnotation();
+    }
   }
 
   /** Pen touches never select (no selection box / resize handles); mouse clicks still do. */
@@ -179,6 +204,7 @@ export function initTablet({
     }
     applyTool();
     if (!on) setPenPassThrough(false);
+    syncDrawPassThrough();
     onChange();
   }
 
@@ -760,7 +786,7 @@ export function initTablet({
   /** Is the event over an annotation (selection box / handles) rather than empty page? */
   function isAnnotationTarget(e: Event): boolean {
     const t = e.composedPath()[0] as HTMLElement | undefined;
-    return !!t?.closest?.("[data-annotation-id], [data-epdf-annotation], .annotation-container");
+    return !!t?.closest?.("[data-annotation-id], [data-epdf-annotation], .annotation-container, [data-no-interaction]");
   }
 
   for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) {
@@ -1336,6 +1362,7 @@ export function initTablet({
     // our text-stamp placement instead.
     c.ann.onActiveToolChange?.((e: any) => {
       const tool = e && "tool" in e ? e.tool : e;
+      syncDrawPassThrough(tool?.id ?? null);
       if (tool?.id !== "freeText") return;
       queueMicrotask(() => {
         c.ann.setActiveTool(null);
