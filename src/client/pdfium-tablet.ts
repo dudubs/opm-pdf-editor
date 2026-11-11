@@ -20,6 +20,7 @@
 // they reach the plugin's listeners inside the shadow DOM.
 
 import { mouseGesturesEnabled, pasteAtMode } from "./pdfium-settings";
+import { shortcutKey } from "./shortcut-key";
 import {
   DEFAULT_TEXT_STYLE,
   loadTextStyle,
@@ -1319,7 +1320,7 @@ export function initTablet({
   // Text boxes (dialogs, the page-number field) and open dialogs keep their own copy / paste.
   window.addEventListener("keydown", (e) => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return;
-    const key = e.key.toLowerCase();
+    const key = shortcutKey(e); // also on a Hebrew layout
     if (key !== "c" && key !== "x" && key !== "v") return;
     if (document.querySelector("dialog[open]")) return;
     const t = e.composedPath()[0] as HTMLElement | undefined;

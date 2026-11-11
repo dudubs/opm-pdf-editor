@@ -24,6 +24,7 @@ import {
   setFullscreenSaved,
 } from "./pdfium-settings";
 import { checkForUpdate, installUpdate, onUpdateState, restartIntoUpdate, updateBusy, updateReady, updateState } from "./pdfium-update";
+import { shortcutKey } from "./shortcut-key";
 import { storage } from "./storage";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -533,7 +534,7 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-  const key = e.key.toLowerCase();
+  const key = shortcutKey(e); // also on a Hebrew layout
   if (key === "s") {
     e.preventDefault();
     void (e.shiftKey ? saveAs() : save());
