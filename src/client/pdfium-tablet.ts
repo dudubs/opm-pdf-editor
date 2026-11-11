@@ -11,11 +11,15 @@
 // placement click, and double-clicking an existing text stamp edits it. A stamp always fills its box (font
 // size fitted to it); the dialog previews that live on the page and can move / resize the box.
 //
+// Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste the selected annotations (text stamps, ink, shapes, highlights,
+// image stamps, ...), also several at once and onto another page or document. Where the paste lands is the
+// "pasteAt" preference. The clipboard lives in memory (EmbedPDF has none), not on the system clipboard.
+//
 // EmbedPDF sets `touch-action: none` on its pages while the ink tool is active, so finger scrolling
 // is done here. Pointer events are filtered in the capture phase on the viewer's host element, before
 // they reach the plugin's listeners inside the shadow DOM.
 
-import { mouseGesturesEnabled } from "./pdfium-settings";
+import { mouseGesturesEnabled, pasteAtMode } from "./pdfium-settings";
 import { parseTextDir, promptTextEx, renderTextToCanvas, withTextFit } from "./textStamp";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -706,6 +710,7 @@ export function initTablet({
   function onPointer(e: PointerEvent) {
     if (!inContent(e)) return;
     if (e.type === "pointerdown") lastDownType = e.pointerType;
+    if (e.pointerType === "mouse") lastMouse = { x: e.clientX, y: e.clientY };
     if (e.pointerType === "pen") setPenPassThrough(tablet);
     else if (e.pointerType === "mouse") setPenPassThrough(false);
     if (textArmed && e.type === "pointerdown" && swallowId === null) swallowId = e.pointerId;
@@ -1097,6 +1102,182 @@ export function initTablet({
     );
     applyTool();
   }
+
+  // ---------- copy / cut / paste ----------
+  // Annotations are copied as plain data. Text stamps are redrawn from their source text on every paste;
+  // image stamps carry the appearance EmbedPDF exports for them (a PDF form XObject).
+  const NOT_COPIED = new Set([LINK, 16 /* popup */, 20 /* form widget */]);
+  const PASTE_NUDGE = 14; // page units, per repeated paste over the original
+  interface ClipItem {
+    annotation: any;
+    /** Exported appearance of a non-text stamp. */
+    image?: { data: ArrayBuffer; mimeType?: string };
+  }
+  let clip: ClipItem[] = [];
+  let pasteCount = 0;
+  let lastMouse: { x: number; y: number } | null = null;
+
+  const selectedObjects = (a: any): any[] =>
+    ((a.getSelectedAnnotations?.() ?? []) as any[]).map((t) => t.object).filter((o) => o && !NOT_COPIED.has(o.type));
+
+  /** A copy of an annotation moved by (dx, dy) page units, every coordinate it carries included. */
+  function shifted(o: any, dx: number, dy: number): any {
+    const c = structuredClone(o);
+    const pt = (p: any) => {
+      if (p) {
+        p.x += dx;
+        p.y += dy;
+      }
+    };
+    const rect = (r: any) => r && pt(r.origin);
+    rect(c.rect);
+    c.inkList?.forEach((l: any) => l.points?.forEach(pt));
+    c.vertices?.forEach(pt);
+    if (c.linePoints) {
+      pt(c.linePoints.start);
+      pt(c.linePoints.end);
+    }
+    c.segmentRects?.forEach(rect);
+    c.calloutLine?.forEach(pt);
+    return c;
+  }
+
+  const isTextStamp = (o: any) => o.type === STAMP && !!o.contents;
+
+  /** Copies the selection; false when nothing copyable is selected. */
+  function copySelection(): boolean {
+    const a = annScope();
+    const sel = a ? selectedObjects(a) : [];
+    if (!a || !sel.length) return false;
+    const items: ClipItem[] = sel.map((o) => ({ annotation: structuredClone(o) }));
+    clip = items;
+    pasteCount = 0;
+    // Non-text stamps (images) need their appearance exported; it arrives a moment later.
+    const pages = new Set(sel.filter((o) => o.type === STAMP && !isTextStamp(o)).map((o) => o.pageIndex as number));
+    for (const pageIndex of pages) {
+      void a
+        .exportAnnotations({ pageIndex })
+        .toPromise()
+        .then((out: any[]) => {
+          for (const it of out) {
+            const item = items.find((i) => i.annotation.id === it.annotation.id);
+            if (item && it.ctx?.data) item.image = { data: it.ctx.data, mimeType: it.ctx.mimeType };
+          }
+        })
+        .catch(() => {});
+    }
+    return true;
+  }
+
+  function cutSelection(): boolean {
+    const a = annScope();
+    if (!copySelection() || !a) return false;
+    a.deleteAnnotations(clip.map((i) => ({ pageIndex: i.annotation.pageIndex, id: i.annotation.id })));
+    return true;
+  }
+
+  /** The page (and point on it) in the middle of what is on screen. */
+  function viewCentre() {
+    const r = scroller()?.getBoundingClientRect();
+    if (!r) return null;
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    // The exact centre can fall in the gap between two pages; look a little around it.
+    for (const d of [0, 24, -24, 60, -60, 120, -120, 240, -240]) {
+      const p = pointToPage(cx, cy + d);
+      if (p) return p;
+    }
+    return null;
+  }
+
+  /** The mouse point on a page, when the pointer is over the document area. */
+  function mouseOnPage() {
+    const r = scroller()?.getBoundingClientRect();
+    if (!r || !lastMouse) return null;
+    const { x, y } = lastMouse;
+    if (x < r.left || x > r.right || y < r.top || y > r.bottom) return null;
+    return pointToPage(x, y);
+  }
+
+  function pasteClip(): boolean {
+    const a = annScope();
+    if (!a || !clip.length) return false;
+    const mode = pasteAtMode();
+    const spot = mode === "view" ? viewCentre() : (mouseOnPage() ?? viewCentre());
+    if (!spot) return false;
+    const pageIndex = spot.pageIndex;
+
+    // The group's bounding box (page units), so several annotations keep their places relative to each other.
+    let x0 = Infinity,
+      y0 = Infinity,
+      x1 = -Infinity,
+      y1 = -Infinity;
+    for (const { annotation: o } of clip) {
+      x0 = Math.min(x0, o.rect.origin.x);
+      y0 = Math.min(y0, o.rect.origin.y);
+      x1 = Math.max(x1, o.rect.origin.x + o.rect.size.width);
+      y1 = Math.max(y1, o.rect.origin.y + o.rect.size.height);
+    }
+    let dx = 0;
+    let dy = 0;
+    if (mode === "same") {
+      // Onto the page the originals still sit on, shift each repeat so the paste does not hide them.
+      const onOriginal = clip.some(
+        (i) => i.annotation.pageIndex === pageIndex && a.getAnnotationById?.(i.annotation.id),
+      );
+      if (onOriginal) dx = dy = PASTE_NUDGE * ++pasteCount;
+    } else {
+      dx = spot.x - (x0 + x1) / 2;
+      dy = spot.y - (y0 + y1) / 2;
+    }
+    // Keep the group on the page when it fits.
+    const frame = pageFrame(pageIndex);
+    if (frame) {
+      if (x1 - x0 <= frame.width) dx = Math.min(Math.max(dx, -x0), frame.width - x1);
+      if (y1 - y0 <= frame.height) dy = Math.min(Math.max(dy, -y0), frame.height - y1);
+    }
+
+    const ids: string[] = [];
+    for (const item of clip) {
+      const o = item.annotation;
+      let ctx: any;
+      if (o.type === STAMP) {
+        if (isTextStamp(o)) {
+          const fit = parseTextDir(o.contents).fit;
+          const box = { x: 0, y: 0, width: o.rect.size.width, height: o.rect.size.height };
+          const { canvas } = renderTextToCanvas(o.contents, fit ? box : undefined);
+          ctx = { imageData: canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height) };
+        } else if (item.image) {
+          ctx = { data: item.image.data.slice(0), mimeType: item.image.mimeType }; // a copy: EmbedPDF may transfer it
+        } else {
+          continue; // appearance not exported (yet): nothing to draw
+        }
+      }
+      const copy = shifted(o, dx, dy);
+      copy.id = `opm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      copy.pageIndex = pageIndex;
+      a.createAnnotation(pageIndex, copy, ctx);
+      ids.push(copy.id);
+    }
+    if (!ids.length) return false;
+    try {
+      a.setSelection(ids);
+    } catch {}
+    return true;
+  }
+
+  // Text boxes (dialogs, the page-number field) and open dialogs keep their own copy / paste.
+  window.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return;
+    const key = e.key.toLowerCase();
+    if (key !== "c" && key !== "x" && key !== "v") return;
+    if (document.querySelector("dialog[open]")) return;
+    const t = e.composedPath()[0] as HTMLElement | undefined;
+    if (t?.closest?.("input, textarea, select, [contenteditable]")) return;
+    if (key !== "v" && getSelection()?.toString()) return; // selected page text: let EmbedPDF / the browser copy it
+    const done = key === "c" ? copySelection() : key === "x" ? cutSelection() : pasteClip();
+    if (done) e.preventDefault();
+  }, true); // capture: EmbedPDF stops the key before it bubbles to the window
 
   // ---------- wiring ----------
   async function attach(v: any) {

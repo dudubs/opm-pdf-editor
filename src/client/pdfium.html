@@ -220,6 +220,17 @@
                 <small class="hint"></small>
               </div>
             </div>
+            <div class="field" style="margin-top: 18px">
+              <label class="name" for="settingsPasteAt">Paste copied annotations (Ctrl+V)</label>
+              <div class="ctl">
+                <select id="settingsPasteAt">
+                  <option value="mouse" data-hint="On the page under the mouse, centred on the pointer.">At the mouse pointer (default)</option>
+                  <option value="same" data-hint="On the page you are looking at, in the same place they were copied from. Pasting again onto the page they came from shifts them a little so they do not hide the original.">Same position as the original</option>
+                  <option value="view" data-hint="In the middle of what is on screen.">Centre of the view</option>
+                </select>
+                <small class="hint"></small>
+              </div>
+            </div>
             <label class="switch" style="margin-top: 18px">
               <input type="checkbox" id="settingsMouseGestures" />
               <span>

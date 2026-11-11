@@ -9,6 +9,7 @@
 //   recovery  what to do at open / launch when a crash left a newer autosave copy behind
 //   openFit   zoom a file opens at: fit-width, fit-page, the last fit mode used, or the zoom last left
 //   mouseGestures  the finger gestures also work with the mouse: Ctrl+double-click toggles fit, Ctrl+press-and-hold stamps text
+//   pasteAt   where Ctrl+V puts copied annotations: at the mouse, at their original position, or centred in the view
 // Plus two desktop sections that keep no settings: "Default PDF app" and "App update" (from the LAN build server).
 // Stored as one JSON object in localStorage (`opmSettings`); the drawing-style prefs have their own key
 // (see pdfium-prefs.ts).
@@ -18,6 +19,7 @@ const KEY = "opmSettings";
 export type AutosaveTarget = "temp" | "sidecar" | "direct";
 export type RecoveryMode = "auto" | "ask" | "off";
 export type OpenFit = "width" | "page" | "lastFit" | "lastDoc";
+export type PasteAt = "mouse" | "same" | "view";
 
 interface Settings {
   autosave: boolean;
@@ -28,6 +30,8 @@ interface Settings {
   openFit: OpenFit;
   /** Ctrl+double-click / Ctrl+press-and-hold with the mouse do what double-tap / long press do with a finger. */
   mouseGestures: boolean;
+  /** Where pasted annotations land (Ctrl+V): under the mouse, at the position they were copied from, or in the middle of the view. */
+  pasteAt: PasteAt;
   /** Last fullscreen state of the desktop window; restored at launch (no dialog control). */
   fullscreen: boolean;
   /** The app that opened .pdf files before this one took over (no dialog control; see "Default PDF app"). */
@@ -37,8 +41,9 @@ interface Settings {
 const TARGETS: AutosaveTarget[] = ["temp", "sidecar", "direct"];
 const RECOVERIES: RecoveryMode[] = ["auto", "ask", "off"];
 const OPEN_FITS: OpenFit[] = ["width", "page", "lastFit", "lastDoc"];
+const PASTE_ATS: PasteAt[] = ["mouse", "same", "view"];
 
-const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", mouseGestures: false, fullscreen: false, previousPdfApp: null });
+const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", mouseGestures: false, pasteAt: "mouse", fullscreen: false, previousPdfApp: null });
 
 /** Unknown / missing / wrongly typed keys fall back to the defaults (so old `{autosave}` data still loads). */
 function load(): Settings {
@@ -54,6 +59,7 @@ function load(): Settings {
         recovery: RECOVERIES.includes(p.recovery) ? p.recovery : d.recovery,
         openFit: OPEN_FITS.includes(p.openFit) ? p.openFit : d.openFit,
         mouseGestures: typeof p.mouseGestures === "boolean" ? p.mouseGestures : d.mouseGestures,
+        pasteAt: PASTE_ATS.includes(p.pasteAt) ? p.pasteAt : d.pasteAt,
         fullscreen: typeof p.fullscreen === "boolean" ? p.fullscreen : d.fullscreen,
         previousPdfApp:
           typeof p.previousPdfApp?.name === "string" && typeof p.previousPdfApp?.exe === "string"
@@ -79,6 +85,9 @@ export const openFitMode = (): OpenFit => settings.openFit;
 
 /** Whether the mouse gets the finger gestures (Ctrl+double-click = fit, Ctrl+press-and-hold = text stamp). */
 export const mouseGesturesEnabled = () => settings.mouseGestures;
+
+/** Where pasted annotations are placed (see the header comment). */
+export const pasteAtMode = (): PasteAt => settings.pasteAt;
 
 export const isFullscreenSaved = () => settings.fullscreen;
 export const setFullscreenSaved = (fullscreen: boolean) => update({ fullscreen });
@@ -385,6 +394,7 @@ export function openSettings() {
   select(dialog, "settingsRecovery").value = settings.recovery;
   select(dialog, "settingsOpenFit").value = settings.openFit;
   dialog.querySelector<HTMLInputElement>("#settingsMouseGestures")!.checked = settings.mouseGestures;
+  select(dialog, "settingsPasteAt").value = settings.pasteAt;
   syncDisabled(dialog);
   syncHints(dialog);
   layoutDialog(dialog);
@@ -411,6 +421,7 @@ export function initSettings(hooks?: { confirmRestart?: () => Promise<boolean> }
   onSelect("settingsTarget", (value) => update({ target: value as AutosaveTarget }));
   onSelect("settingsRecovery", (value) => update({ recovery: value as RecoveryMode }));
   onSelect("settingsOpenFit", (value) => update({ openFit: value as OpenFit }));
+  onSelect("settingsPasteAt", (value) => update({ pasteAt: value as PasteAt }));
   dialog.addEventListener("change", () => {
     syncDisabled(dialog);
     syncHints(dialog);
