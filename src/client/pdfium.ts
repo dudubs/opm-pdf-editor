@@ -13,6 +13,7 @@ import { initTablet } from "./pdfium-tablet";
 import { createToolbar, toolbarIcons } from "./pdfium-toolbar";
 import { attachPrefs } from "./pdfium-prefs";
 import {
+  autoUpdateEnabled,
   autosaveOnClose,
   autosaveOnPage,
   autosaveTarget,
@@ -22,6 +23,7 @@ import {
   recoveryMode,
   setFullscreenSaved,
 } from "./pdfium-settings";
+import { checkForUpdate, installUpdate, onUpdateState, restartIntoUpdate, updateBusy, updateReady, updateState } from "./pdfium-update";
 import { storage } from "./storage";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -264,6 +266,7 @@ async function openFile(id: string, { confirmed = false } = {}) {
     let bytes = await readBytes(id);
     if (!isPdf(bytes)) throw new Error("Not a valid PDF");
     desktop?.remember(id);
+    autoCheckForUpdate();
     const recovered = await recoveredBytes(id);
     if (recovered) bytes = recovered;
     await mount(id, bytes);
@@ -420,11 +423,55 @@ function downloadApp() {
   a.click();
 }
 
+// ---------- app updates ----------
+// A check runs when the app starts and whenever a file is opened (pdfium-update.ts); when it finds a new version
+// the toolbar gets a green Update button (and so does the empty-screen bar). Nothing is installed before it is pressed.
+
+/** The green Update button shows: desktop, automatic updates on, a new version found. */
+function updateOffered() {
+  return !!desktop && autoUpdateEnabled() && updateReady();
+}
+
+function autoCheckForUpdate() {
+  if (desktop && autoUpdateEnabled()) void checkForUpdate({ quiet: true });
+}
+
+async function offerUpdate() {
+  if (updateBusy()) return;
+  const { ask } = await import("@tauri-apps/plugin-dialog");
+  const yes = await ask("Update to the new version now? The app restarts and your open files come back.", {
+    title: "PDF Editor",
+    kind: "info",
+    okLabel: "Update",
+    cancelLabel: "Later",
+  });
+  if (!yes) return;
+  if (updateState().kind === "installed") await restartIntoUpdate();
+  else await installUpdate();
+}
+
+let previousUpdateKind = "";
+onUpdateState(() => {
+  const s = updateState();
+  if (s.kind === "downloading") {
+    const pct = s.total ? Math.floor((s.done / s.total) * 100) : 0;
+    setStatus(s.total && s.done >= s.total ? "Restarting to finish the update…" : `Downloading the update… ${pct}%`);
+  } else if (previousUpdateKind === "downloading") {
+    // Only an update that was started here ends up in these states from a download.
+    setStatus(s.kind === "error" ? `Update failed: ${s.message}` : "", s.kind === "error");
+  }
+  previousUpdateKind = s.kind;
+  toolbar?.refresh();
+  emptyBar.update();
+});
+
 // The bar of the "No PDF open" screen (EmbedPDF's toolbar only exists once a file is mounted).
 const emptyBar = {
+  updateButton: document.getElementById("barUpdate") as HTMLButtonElement | null,
   fullscreen: document.getElementById("barFullscreen") as HTMLButtonElement | null,
   close: document.getElementById("barClose") as HTMLButtonElement | null,
   update() {
+    if (this.updateButton) this.updateButton.hidden = !updateOffered();
     this.fullscreen?.classList.toggle("active", fullscreen);
     if (this.close) this.close.hidden = !fullscreen; // only fullscreen lacks a title-bar close button
   },
@@ -449,6 +496,10 @@ function initEmptyBar() {
   wire("barFullscreen", "opmFullscreen", () => void toggleFullscreen());
   wire("barSettings", "opmSettings", () => openSettings());
   wire("barClose", "opmClose", () => void closeWindow());
+  if (emptyBar.updateButton) {
+    emptyBar.updateButton.innerHTML = `${icon("opmUpdate")}<span>Update</span>`;
+    emptyBar.updateButton.addEventListener("click", () => void offerUpdate());
+  }
   emptyBar.update();
 }
 initEmptyBar();
@@ -466,6 +517,8 @@ toolbar = createToolbar({
   isFullscreen: () => fullscreen,
   closeWindow: () => void closeWindow(),
   downloadApp,
+  updateReady: updateOffered,
+  update: () => void offerUpdate(),
   canSave: () => !!currentId && dirty && !busy,
   saveState: () =>
     !dirty ? (savedSinceOpen ? "saved" : "unchanged") : desktop && !needsAutosave ? "autosaved" : "unsaved",
@@ -493,12 +546,11 @@ window.addEventListener("keydown", (e) => {
   }
 });
 initSettings({
-  // An update restart quits the process without the window's close request, so deal with unsaved edits here
-  // exactly as closing would (autosave, else ask).
-  confirmRestart: async () => {
-    if (!(await confirmDiscard())) return false;
-    dirty = false; // nothing left to protect
-    return true;
+  // The switch in Preferences: the button comes and goes at once; turning it on checks right away.
+  onAutoUpdateChange: () => {
+    toolbar?.refresh();
+    emptyBar.update();
+    autoCheckForUpdate();
   },
 });
 window.addEventListener("beforeunload", (e) => {
@@ -556,6 +608,20 @@ async function startDesktop(d: NonNullable<typeof desktop>) {
     }
     closing = false;
   });
+  // An update restart (started from any window) quits the process without the windows' close requests, so each
+  // window deals with its unsaved edits here exactly as closing would (autosave, else ask), then says which file
+  // it shows: the new process reopens those files, one window each.
+  await listen("update-prepare", async () => {
+    let ok = false;
+    try {
+      ok = await confirmDiscard();
+      if (ok) dirty = false; // nothing left to protect
+    } catch (err) {
+      console.error(err);
+    }
+    await invoke("update_prepared", { ok, path: currentId });
+  });
+  autoCheckForUpdate();
   // "Open with" / double-click on a second file while the app runs (the Rust shell is single-instance).
   await listen<string[]>("open-paths", ({ payload }) => {
     const path = payload[0];

@@ -237,6 +237,27 @@ pub fn activate(app: &AppHandle, paths: Vec<String>) {
     });
 }
 
+/// Opens each of `paths` in a new window (joining the split like a second launch in "new window" mode),
+/// whatever the preference says: an update restart brings back the windows that were open.
+pub fn reopen(app: &AppHandle, paths: Vec<String>) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let windows = app.state::<Windows>();
+        let _ops = windows.ops.lock().unwrap();
+        for path in paths {
+            open_new(&app, path);
+        }
+    });
+}
+
+/// Labels of the open windows, oldest first.
+pub fn open_labels(app: &AppHandle) -> Vec<String> {
+    let windows = app.state::<Windows>();
+    let s = windows.state.lock().unwrap();
+    let labels = s.entries.iter().map(|e| e.label.clone()).filter(|l| app.get_webview_window(l).is_some()).collect();
+    labels
+}
+
 /// The open window used most recently (else the oldest one).
 fn most_recent(app: &AppHandle) -> Option<String> {
     let windows = app.state::<Windows>();

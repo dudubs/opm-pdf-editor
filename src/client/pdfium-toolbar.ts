@@ -105,6 +105,18 @@ export const toolbarIcons = {
     strokeLinejoin: "round" as const,
     paths: [{ d: "M12 4v11M7 11l5 5 5-5M5 20h14", stroke: "primary" as const }],
   },
+  /** Circular arrow: a new version of the app is ready (the button is green). */
+  opmUpdate: {
+    viewBox: "0 0 24 24",
+    strokeWidth: 2,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    paths: [
+      { d: "M20 12a8 8 0 1 1-2.3-5.6", stroke: "primary" as const },
+      { d: "M20 4v4.5h-4.5", stroke: "primary" as const },
+      { d: "M12 16V9M9 11.5l3-3 3 3", stroke: "primary" as const },
+    ],
+  },
   opmMoreTools: {
     viewBox: "0 0 24 24",
     strokeWidth: 2,
@@ -135,6 +147,10 @@ export interface ToolbarHost {
   closeWindow(): void;
   /** Downloads the desktop app (.exe) from the dev server; web page only. */
   downloadApp(): void;
+  /** A new version of the desktop app was found (and automatic updates are on): the green Update button shows. */
+  updateReady(): boolean;
+  /** The Update button: offers to install the new version and restart. */
+  update(): void;
   /** App state the buttons reflect. */
   canSave(): boolean;
   /**
@@ -287,6 +303,15 @@ export function createToolbar(host: ToolbarHost): Toolbar {
       visible: () => !host.desktop,
     });
     cmd({
+      id: "opm:update",
+      label: "Update",
+      icon: "opmUpdate",
+      iconProps: () => ({ primaryColor: "#16a34a" }),
+      description: "A new version of the app is available. Click to update: the app restarts and your open files come back.",
+      action: () => host.update(),
+      visible: () => host.desktop && host.updateReady(),
+    });
+    cmd({
       id: "opm:close",
       label: "Close",
       icon: "opmClose",
@@ -382,6 +407,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
         return {
           ...item,
           items: [
+            btn("opm-update", "opm:update", "icon-text"),
             btn("opm-text", "opm:text"),
             ...item.items,
             btn("opm-download-app", "opm:download-app"),
@@ -424,6 +450,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
       group(
         "opm-m-right",
         [
+          btn("opm-update", "opm:update", "icon-text"),
           btn("opm-fullscreen", "opm:fullscreen"),
           btn("opm-settings", "opm:settings"),
           btn("opm-tablet", "opm:tablet"),

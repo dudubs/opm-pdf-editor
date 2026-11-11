@@ -12,10 +12,22 @@
 //   pasteAt   where Ctrl+V puts copied annotations: at the mouse, at their original position, or centred in the view
 //   openIn    desktop: what opening another PDF from Explorer does while the app runs: replace the file in the current window
 //             ("single", default) or open it in a new window ("multi"; the first four windows split the screen, see tiling.rs)
+//   autoUpdate  desktop: check for a new version at launch and when a PDF is opened; a green toolbar button offers it (default on)
 //   raiseTogether  desktop: focusing one of the split windows brings the others to the front too (default on)
-// Plus two desktop sections that keep no settings: "Default PDF app" and "App update" (from the LAN build server).
+// Plus two desktop sections: "Default PDF app" and "App update" (from the LAN build server; its only setting is autoUpdate).
 // Stored as one JSON object in localStorage (`opmSettings`); the drawing-style prefs have their own key
 // (see pdfium-prefs.ts).
+
+import {
+  checkForUpdate,
+  installUpdate,
+  learnUpdateSupport,
+  onUpdateState,
+  restartIntoUpdate,
+  updateState,
+  updateSupported,
+  type UpdateInfo,
+} from "./pdfium-update";
 
 const KEY = "opmSettings";
 
@@ -40,6 +52,8 @@ interface Settings {
   openIn: OpenIn;
   /** Split windows come to the front together (also restoring minimised ones). */
   raiseTogether: boolean;
+  /** Desktop: look for a new version at launch and whenever a PDF is opened; a green Update button shows when there is one. */
+  autoUpdate: boolean;
   /** Last fullscreen state of the desktop window; restored at launch (no dialog control). */
   fullscreen: boolean;
   /** The app that opened .pdf files before this one took over (no dialog control; see "Default PDF app"). */
@@ -52,7 +66,7 @@ const OPEN_FITS: OpenFit[] = ["width", "page", "lastFit", "lastDoc"];
 const PASTE_ATS: PasteAt[] = ["mouse", "same", "view"];
 const OPEN_INS: OpenIn[] = ["single", "multi"];
 
-const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", mouseGestures: false, pasteAt: "mouse", openIn: "single", raiseTogether: true, fullscreen: false, previousPdfApp: null });
+const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", mouseGestures: false, pasteAt: "mouse", openIn: "single", raiseTogether: true, autoUpdate: true, fullscreen: false, previousPdfApp: null });
 
 /** Unknown / missing / wrongly typed keys fall back to the defaults (so old `{autosave}` data still loads). */
 function load(): Settings {
@@ -71,6 +85,7 @@ function load(): Settings {
         pasteAt: PASTE_ATS.includes(p.pasteAt) ? p.pasteAt : d.pasteAt,
         openIn: OPEN_INS.includes(p.openIn) ? p.openIn : d.openIn,
         raiseTogether: typeof p.raiseTogether === "boolean" ? p.raiseTogether : d.raiseTogether,
+        autoUpdate: typeof p.autoUpdate === "boolean" ? p.autoUpdate : d.autoUpdate,
         fullscreen: typeof p.fullscreen === "boolean" ? p.fullscreen : d.fullscreen,
         previousPdfApp:
           typeof p.previousPdfApp?.name === "string" && typeof p.previousPdfApp?.exe === "string"
@@ -103,6 +118,9 @@ export const mouseGesturesEnabled = () => settings.mouseGestures;
 
 /** Where pasted annotations are placed (see the header comment). */
 export const pasteAtMode = (): PasteAt => settings.pasteAt;
+
+/** Whether the app looks for updates by itself (and shows the green Update button when it finds one). */
+export const autoUpdateEnabled = () => settings.autoUpdate;
 
 export const isFullscreenSaved = () => settings.fullscreen;
 export const setFullscreenSaved = (fullscreen: boolean) => update({ fullscreen });
@@ -258,47 +276,26 @@ async function switchDefaultApp() {
 }
 
 // ---- App update (Windows desktop) ----
-// The app checks the build server on the LAN when the dialog opens; "Update now" downloads the new exe, swaps
-// it in and restarts. All of that is done by the Rust commands (update_*); this only drives the section.
-
-interface UpdateInfo {
-  available: boolean;
-  built: string;
-  size: number;
-  server: string;
-}
-
-type UpdateState =
-  | { kind: "checking" }
-  | { kind: "upToDate"; info: UpdateInfo }
-  | { kind: "available"; info: UpdateInfo }
-  | { kind: "downloading"; done: number; total: number }
-  | { kind: "installed" } // new exe is in place but the restart was declined (unsaved edits)
-  | { kind: "error"; message: string };
-
-let updateState: UpdateState = { kind: "checking" };
-let updateToken = 0;
-let updateSupported = false;
-/** Asks the page to deal with unsaved edits before the restart; false cancels it. */
-let confirmRestart: () => Promise<boolean> = async () => true;
+// The state and the work live in pdfium-update.ts (the toolbar's green Update button uses them too). This section
+// shows them, checks when the dialog opens, and holds the "check automatically" switch.
 
 const mb = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
-const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 function renderUpdate(dialog: HTMLDialogElement) {
   const group = dialog.querySelector<HTMLElement>("#settingsUpdate");
   if (!group) return;
-  group.hidden = !updateSupported;
+  group.hidden = !updateSupported();
   syncAppTab(dialog);
-  if (!updateSupported) return;
+  if (!updateSupported()) return;
   const status = group.querySelector<HTMLElement>("#settingsUpdateStatus")!;
   const button = group.querySelector<HTMLButtonElement>("#settingsUpdateButton")!;
   const hint = group.querySelector<HTMLElement>("#settingsUpdateHint")!;
-  const s = updateState;
+  const s = updateState();
   const built = (info: UpdateInfo) => new Date(info.built).toLocaleString();
   hint.textContent = "";
   button.disabled = false;
   switch (s.kind) {
+    case "idle":
     case "checking":
       status.textContent = "Checking for a new version…";
       button.textContent = "Check again";
@@ -311,7 +308,7 @@ function renderUpdate(dialog: HTMLDialogElement) {
     case "available":
       status.textContent = `A new version is available (built ${built(s.info)}, ${mb(s.info.size)}).`;
       button.textContent = "Update now";
-      hint.textContent = "The app restarts when the update is installed. Unsaved edits are saved first.";
+      hint.textContent = "The app restarts when the update is installed. Unsaved edits are saved first and your open files come back.";
       break;
     case "downloading": {
       const pct = s.total ? Math.floor((s.done / s.total) * 100) : 0;
@@ -331,52 +328,8 @@ function renderUpdate(dialog: HTMLDialogElement) {
   }
 }
 
-function setUpdateState(state: UpdateState) {
-  updateState = state;
-  if (defaultAppDialog?.open) renderUpdate(defaultAppDialog);
-}
-
-async function checkForUpdate() {
-  const token = ++updateToken;
-  setUpdateState({ kind: "checking" });
-  try {
-    const info = await call<UpdateInfo>("update_check");
-    if (token === updateToken) setUpdateState({ kind: info.available ? "available" : "upToDate", info });
-  } catch (err) {
-    if (token === updateToken) setUpdateState({ kind: "error", message: errorMessage(err) });
-  }
-}
-
-async function restartIntoUpdate() {
-  if (!(await confirmRestart())) return setUpdateState({ kind: "installed" });
-  try {
-    await call("update_restart"); // quits this process
-  } catch (err) {
-    setUpdateState({ kind: "error", message: errorMessage(err) });
-  }
-}
-
-async function installUpdate() {
-  ++updateToken; // drop a check that is still running
-  setUpdateState({ kind: "downloading", done: 0, total: updateState.kind === "available" ? updateState.info.size : 0 });
-  let unlisten = () => {};
-  try {
-    const { listen } = await import("@tauri-apps/api/event");
-    unlisten = await listen<{ done: number; total: number }>("update-progress", ({ payload }) =>
-      setUpdateState({ kind: "downloading", done: payload.done, total: payload.total }),
-    );
-    await call("update_install");
-  } catch (err) {
-    setUpdateState({ kind: "error", message: errorMessage(err) });
-    return;
-  } finally {
-    unlisten();
-  }
-  await restartIntoUpdate();
-}
-
 function onUpdateButton() {
-  switch (updateState.kind) {
+  switch (updateState().kind) {
     case "available":
       return void installUpdate();
     case "installed":
@@ -386,13 +339,10 @@ function onUpdateButton() {
   }
 }
 
-/** Learns (once) whether this build can update itself, then checks. A download in progress is left alone. */
+/** Learns (once) whether this build can update itself, then checks (a download in progress is left alone). */
 async function startUpdateCheck() {
-  updateSupported = await call<boolean>("update_supported").catch(() => false);
-  const dialog = defaultAppDialog;
-  if (dialog?.open) renderUpdate(dialog);
-  if (!updateSupported) return;
-  if (updateState.kind === "downloading" || updateState.kind === "installed") return;
+  await learnUpdateSupport();
+  if (defaultAppDialog?.open) renderUpdate(defaultAppDialog);
   await checkForUpdate();
 }
 
@@ -421,6 +371,7 @@ export function openSettings() {
   select(dialog, "settingsPasteAt").value = settings.pasteAt;
   select(dialog, "settingsOpenIn").value = settings.openIn;
   dialog.querySelector<HTMLInputElement>("#settingsRaiseTogether")!.checked = settings.raiseTogether;
+  dialog.querySelector<HTMLInputElement>("#settingsAutoUpdate")!.checked = settings.autoUpdate;
   syncDisabled(dialog);
   syncHints(dialog);
   layoutDialog(dialog);
@@ -432,16 +383,19 @@ export function openSettings() {
 }
 
 /** Wires the static dialog markup in pdfium.html. */
-export function initSettings(hooks?: { confirmRestart?: () => Promise<boolean> }) {
+export function initSettings(hooks?: { onAutoUpdateChange?: () => void }) {
   const dialog = dialogEl();
   if (!dialog) return;
-  if (hooks?.confirmRestart) confirmRestart = hooks.confirmRestart;
   const on = (selector: string, fn: (el: HTMLInputElement) => void) =>
     dialog.querySelectorAll<HTMLInputElement>(selector).forEach((el) => el.addEventListener("change", () => fn(el)));
   on("#settingsAutosave", (el) => update({ autosave: el.checked }));
   on("#settingsOnPage", (el) => update({ onPage: el.checked }));
   on("#settingsOnClose", (el) => update({ onClose: el.checked }));
   on("#settingsMouseGestures", (el) => update({ mouseGestures: el.checked }));
+  on("#settingsAutoUpdate", (el) => {
+    update({ autoUpdate: el.checked });
+    hooks?.onAutoUpdateChange?.();
+  });
   on("#settingsRaiseTogether", (el) => {
     update({ raiseTogether: el.checked });
     void sendWindowPrefs();
@@ -483,6 +437,7 @@ export function initSettings(hooks?: { confirmRestart?: () => Promise<boolean> }
     next.focus();
   });
   defaultAppDialog = dialog;
+  onUpdateState(() => dialog.open && renderUpdate(dialog));
   dialog.querySelector("#settingsDefaultAppButton")?.addEventListener("click", () => void switchDefaultApp());
   dialog.querySelector("#settingsUpdateButton")?.addEventListener("click", onUpdateButton);
   // Coming back from the Windows settings page: see what the user chose.

@@ -32,10 +32,19 @@ fn pdf_paths(app: &AppHandle, args: impl Iterator<Item = String>, cwd: Option<&P
 }
 
 /// PDF paths a window was started with (file association / "open with" / command line, or the file a
-/// new window was opened for), taken by that window's page once.
+/// new window was opened for), taken by that window's page once. The first window's page also starts the
+/// other windows of a session that an update restart is carrying over (see `restart_into_update`): by then
+/// it has applied its fullscreen state, so the split treats it like any window that gets a neighbour.
 #[tauri::command]
-fn take_launch_paths(window: tauri::WebviewWindow, state: State<LaunchPaths>) -> Vec<String> {
-    state.0.lock().unwrap().remove(window.label()).unwrap_or_default()
+fn take_launch_paths(app: AppHandle, window: tauri::WebviewWindow, state: State<LaunchPaths>) -> Vec<String> {
+    let paths = state.0.lock().unwrap().remove(window.label()).unwrap_or_default();
+    if window.label() == "main" {
+        let others = std::mem::take(&mut *app.state::<RestoredSession>().0.lock().unwrap());
+        if !others.is_empty() {
+            tiling::reopen(&app, others);
+        }
+    }
+    paths
 }
 
 /// The window preferences (see `tiling.rs`): open each file in its own window, and raise the split windows
@@ -620,20 +629,113 @@ async fn update_install(app: AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || install_update(&app)).await.map_err(|e| e.to_string())?
 }
 
-/// Starts the freshly installed exe and quits. The page must have dealt with unsaved edits first.
+/// The windows other than the first of the session an update restart carries over; started by
+/// `take_launch_paths` of the first window.
+#[derive(Default)]
+struct RestoredSession(Mutex<Vec<String>>);
+
+struct RestartReply {
+    label: String,
+    /// False: the user declined to deal with unsaved edits, so the restart is off.
+    ok: bool,
+    /// The file the window shows.
+    path: Option<String>,
+}
+
+/// Where the replies of the windows to `update-prepare` arrive, while a restart is being prepared.
+#[derive(Default)]
+struct RestartReplies(Mutex<Option<std::sync::mpsc::Sender<RestartReply>>>);
+
+/// How long the windows get to save / ask about unsaved edits before the restart gives up.
+const RESTART_REPLY_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// A window's answer to `update-prepare`: its unsaved edits are dealt with (`ok`) and the file it shows.
+#[tauri::command]
+fn update_prepared(window: tauri::WebviewWindow, ok: bool, path: Option<String>, state: State<RestartReplies>) {
+    if let Some(tx) = state.0.lock().unwrap().as_ref() {
+        let _ = tx.send(RestartReply { label: window.label().to_owned(), ok, path });
+    }
+}
+
+/// Waits for every window in `labels` to answer. `Ok(None)`: one declined. Otherwise the files the windows
+/// show, in the order of `labels` (windows without a file left out).
+fn collect_replies(
+    rx: &std::sync::mpsc::Receiver<RestartReply>,
+    labels: &[String],
+    timeout: Duration,
+) -> Result<Option<Vec<String>>, String> {
+    let deadline = Instant::now() + timeout;
+    let mut answers: std::collections::HashMap<String, Option<String>> = Default::default();
+    while labels.iter().any(|l| !answers.contains_key(l)) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let reply = rx
+            .recv_timeout(left)
+            .map_err(|_| "A window did not answer in time, so the app was not restarted".to_string())?;
+        if !reply.ok {
+            return Ok(None);
+        }
+        answers.insert(reply.label, reply.path);
+    }
+    Ok(Some(labels.iter().filter_map(|l| answers.get(l).cloned().flatten()).collect()))
+}
+
+fn session_file() -> PathBuf {
+    std::env::temp_dir().join("OPM PDF Editor").join("restart-session.json")
+}
+
+/// The files to reopen after the restart, one per window in window order (the first becomes the first window,
+/// the others join the split in the same order).
+fn write_session(files: &[String]) -> std::io::Result<PathBuf> {
+    let file = session_file();
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&file, serde_json::to_vec(files).map_err(std::io::Error::other)?)?;
+    Ok(file)
+}
+
+/// Reads and deletes the session file; empty when it is missing or garbled.
+fn take_session(file: &Path) -> Vec<String> {
+    let files = std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let _ = std::fs::remove_file(file);
+    files.unwrap_or_default()
+}
+
+/// Asks every window to deal with its unsaved edits (`update-prepare`), then starts the freshly installed exe
+/// and quits. `Ok(false)`: a window declined, nothing happened. The files the windows show are handed to the new
+/// process, which reopens them in the same windows / split arrangement.
 /// The new process waits for this one to release `<exe>.old` (see `wait_for_previous_exe`), otherwise the
 /// single-instance plugin would hand its start over to this still-running window and quit.
-#[tauri::command]
-fn update_restart(app: AppHandle, state: State<InstalledUpdate>) -> Result<(), String> {
-    let exe = state.0.lock().unwrap().clone().ok_or("No update has been installed")?;
+fn restart_into_update(app: &AppHandle) -> Result<bool, String> {
+    let exe = app.state::<InstalledUpdate>().0.lock().unwrap().clone().ok_or("No update has been installed")?;
+    let labels = tiling::open_labels(app);
+    let (tx, rx) = std::sync::mpsc::channel();
+    *app.state::<RestartReplies>().0.lock().unwrap() = Some(tx);
+    let _ = app.emit("update-prepare", ());
+    let replies = collect_replies(&rx, &labels, RESTART_REPLY_TIMEOUT);
+    *app.state::<RestartReplies>().0.lock().unwrap() = None;
+    let Some(files) = replies? else { return Ok(false) };
+
     let mut cmd = std::process::Command::new(&exe);
     cmd.env("OPM_RESTART_WAIT", exe.with_extension("exe.old"));
+    if !files.is_empty() {
+        // Not fatal: without the file the app just starts empty.
+        if let Ok(session) = write_session(&files) {
+            cmd.env("OPM_RESTORE_SESSION", session);
+        }
+    }
     if let Some(dir) = exe.parent() {
         cmd.current_dir(dir);
     }
     cmd.spawn().map_err(|e| format!("Cannot start the new version: {e}"))?;
     app.exit(0);
-    Ok(())
+    Ok(true)
+}
+
+/// Restarts into the installed update (see `restart_into_update`); false when a window declined.
+#[tauri::command]
+async fn update_restart(app: AppHandle) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || restart_into_update(&app)).await.map_err(|e| e.to_string())?
 }
 
 /// After an update restart: wait (up to 10 s) until the previous process has exited, which is when its
@@ -754,6 +856,56 @@ mod update_tests {
         assert!(std::env::var_os("OPM_RESTART_WAIT").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    fn reply(label: &str, ok: bool, path: Option<&str>) -> RestartReply {
+        RestartReply { label: label.into(), ok, path: path.map(str::to_owned) }
+    }
+
+    fn labels(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn replies_come_back_in_window_order_without_the_empty_windows() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Answered out of order; win-2 shows nothing.
+        tx.send(reply("win-3", true, Some("c.pdf"))).unwrap();
+        tx.send(reply("main", true, Some("a.pdf"))).unwrap();
+        tx.send(reply("win-2", true, None)).unwrap();
+        let files = collect_replies(&rx, &labels(&["main", "win-2", "win-3"]), Duration::from_secs(1)).unwrap();
+        assert_eq!(files, Some(vec!["a.pdf".to_string(), "c.pdf".to_string()]));
+    }
+
+    #[test]
+    fn a_declining_window_cancels_the_restart() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(reply("main", true, Some("a.pdf"))).unwrap();
+        tx.send(reply("win-1", false, Some("b.pdf"))).unwrap();
+        assert_eq!(collect_replies(&rx, &labels(&["main", "win-1"]), Duration::from_secs(1)), Ok(None));
+    }
+
+    #[test]
+    fn a_silent_window_times_out() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(reply("main", true, None)).unwrap();
+        let err = collect_replies(&rx, &labels(&["main", "win-1"]), Duration::from_millis(50)).unwrap_err();
+        assert!(err.contains("did not answer"), "{err}");
+        drop(tx);
+    }
+
+    #[test]
+    fn the_session_file_is_read_once_and_removed() {
+        let dir = scratch("session");
+        let file = dir.join("restart-session.json");
+        let files = vec!["C:\\a b\\x.pdf".to_string(), "D:\\y.pdf".to_string()];
+        std::fs::write(&file, serde_json::to_vec(&files).unwrap()).unwrap();
+        assert_eq!(take_session(&file), files);
+        assert!(!file.exists());
+        assert!(take_session(&file).is_empty()); // gone
+        std::fs::write(&file, b"not json").unwrap();
+        assert!(take_session(&file).is_empty()); // garbled: start empty
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Release builds on Windows: if the exe is not running from the app folder
@@ -854,8 +1006,19 @@ fn main() {
         .manage(LaunchPaths::default())
         .manage(Windows::default())
         .manage(InstalledUpdate::default())
+        .manage(RestoredSession::default())
+        .manage(RestartReplies::default())
         .setup(|app| {
-            let paths = pdf_paths(app.handle(), std::env::args().skip(1), None);
+            let mut paths = pdf_paths(app.handle(), std::env::args().skip(1), None);
+            // Started by an update restart: the files that were open come back, one window each.
+            if let Some(file) = std::env::var_os("OPM_RESTORE_SESSION") {
+                std::env::remove_var("OPM_RESTORE_SESSION");
+                let mut restored = pdf_paths(app.handle(), take_session(Path::new(&file)).into_iter(), None);
+                if paths.is_empty() && !restored.is_empty() {
+                    paths = vec![restored.remove(0)];
+                    *app.state::<RestoredSession>().0.lock().unwrap() = restored;
+                }
+            }
             app.state::<LaunchPaths>().0.lock().unwrap().insert("main".into(), paths);
             Ok(())
         })
@@ -878,7 +1041,8 @@ fn main() {
             update_supported,
             update_check,
             update_install,
-            update_restart
+            update_restart,
+            update_prepared
         ])
         .run(tauri::generate_context!())
         .expect("error while running the PDF editor");

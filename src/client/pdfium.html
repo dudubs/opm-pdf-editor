@@ -23,6 +23,8 @@
         border: 1px solid transparent; background: transparent; color: inherit; cursor: pointer; }
       #emptyBar button:hover { background: #8882; }
       #emptyBar button.active { background: #8883; }
+      #emptyBar button.update { color: #16a34a; font-weight: 600; }
+      #emptyBar button.update:hover { background: #16a34a22; }
       #emptyBar svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2;
         stroke-linecap: round; stroke-linejoin: round; }
       #emptyBar [hidden] { display: none; }
@@ -157,6 +159,7 @@
         <div id="emptyBar">
           <button id="barOpen" title="Open a PDF (Ctrl+O)">Open</button>
           <span class="spacer"></span>
+          <button id="barUpdate" class="update" title="A new version is available: click to update" hidden></button>
           <button id="barDownload" title="Download the Windows app (.exe)" hidden>Download app</button>
           <button id="barFullscreen" title="Fullscreen (F11); remembered for next time" aria-label="Fullscreen" hidden></button>
           <button id="barSettings" title="Preferences (Ctrl+,)" aria-label="Preferences" hidden></button>
@@ -286,7 +289,14 @@
             </div>
             <div class="group" id="settingsUpdate" hidden>
               <h4>App update</h4>
-              <div id="settingsUpdateStatus"></div>
+              <label class="switch">
+                <input type="checkbox" id="settingsAutoUpdate" />
+                <span>
+                  Check for updates automatically
+                  <small>Looks for a new version when the app starts and whenever you open a PDF. When there is one, a green Update button appears in the toolbar; nothing is installed until you press it. Turn off to update only from here.</small>
+                </span>
+              </label>
+              <div id="settingsUpdateStatus" style="margin-top: 14px"></div>
               <div class="row"><button id="settingsUpdateButton" type="button"></button></div>
               <small id="settingsUpdateHint"></small>
             </div>
