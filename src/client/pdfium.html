@@ -67,7 +67,22 @@
       #textStampDialog textarea::placeholder { color: var(--muted); }
       #textStampDialog textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
       /* Two rows: input tools (dictation on the left, text direction on the right), then the actions. */
-      #textStampDialog .tools, #textStampDialog .buttons { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+      #textStampDialog .tools, #textStampDialog .styles, #textStampDialog .buttons { display: flex; align-items: center;
+        gap: 8px; margin-top: 10px; }
+      /* Text colour (swatches + picker) on the left, font size on the right. */
+      #textStampDialog .styles { flex-wrap: wrap; }
+      #textStampDialog .styles .opt { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+      #textStampDialog .styles label.opt { margin-left: auto; }
+      #textStampDialog .swatch { width: 26px; height: 26px; padding: 0; border-radius: 50%; border: 2px solid var(--border); }
+      #textStampDialog .swatch:hover:not(:disabled) { background-blend-mode: normal; filter: brightness(0.92); }
+      #textStampDialog .swatch[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--ring); }
+      #textStampDialog input[type="color"] { width: 34px; height: 28px; padding: 1px; cursor: pointer;
+        background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; }
+      #textStampDialog input[type="number"] { width: 64px; box-sizing: border-box; font: inherit; font-size: 13px;
+        padding: 6px 8px; color: var(--text); background: var(--input); border: 1px solid var(--border); border-radius: 8px;
+        outline: none; }
+      #textStampDialog input[type="number"]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+      #textStampDialog input:disabled { opacity: 0.45; cursor: default; }
       #textStampDialog .tools { flex-wrap: wrap; }
       #textStampDialog .tools .dir:not(:first-child) { margin-left: auto; }
       #textStampDialog .buttons .spacer { flex: 1; }
@@ -89,7 +104,9 @@
       /* With the live preview on the page: docked top/bottom (inline style), page stays visible behind it. */
       #textStampDialog.with-preview { padding: 12px; }
       #textStampDialog.with-preview::backdrop { background: transparent; }
-      html.tablet #textStampDialog button, html.tablet #textStampDialog select { min-height: 40px; }
+      html.tablet #textStampDialog button:not(.swatch), html.tablet #textStampDialog select,
+      html.tablet #textStampDialog input[type="number"] { min-height: 40px; }
+      html.tablet #textStampDialog .swatch { width: 34px; height: 34px; }
       /* Preferences dialog (desktop): category list on the left, one category's settings on the right.
          `.compact` (set from the script on tablets / narrow windows) turns the list into a row of tabs. */
       #settingsDialog { border: 1px solid var(--border); border-radius: 12px; padding: 0; overflow: hidden;

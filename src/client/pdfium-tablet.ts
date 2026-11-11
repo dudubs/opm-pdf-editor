@@ -20,7 +20,18 @@
 // they reach the plugin's listeners inside the shadow DOM.
 
 import { mouseGesturesEnabled, pasteAtMode } from "./pdfium-settings";
-import { parseTextDir, promptTextEx, renderTextToCanvas, withTextFit } from "./textStamp";
+import {
+  DEFAULT_TEXT_STYLE,
+  loadTextStyle,
+  parseTextDir,
+  promptTextEx,
+  renderTextToCanvas,
+  sameTextStyle,
+  textStyleCustom,
+  textStyleOf,
+  withTextFit,
+  type TextStyle,
+} from "./textStamp";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -814,6 +825,7 @@ export function initTablet({
     let box: PageRect = "box" in start ? { ...start.box } : { x: 0, y: 0, ...EMPTY_TEXT_BOX };
     const center = "center" in start ? start.center : { x: 0, y: 0 };
     let text = "";
+    let style: TextStyle = DEFAULT_TEXT_STYLE;
     let drawTimer: ReturnType<typeof setTimeout> | null = null;
     let raf = 0;
     const el = document.createElement("div");
@@ -840,7 +852,7 @@ export function initTablet({
     /** The box the text takes at the default font size. */
     const naturalBox = (stored: string): PageRect => {
       if (!stored.trim()) return centered(EMPTY_TEXT_BOX.width, EMPTY_TEXT_BOX.height);
-      const r = renderTextToCanvas(stored);
+      const r = renderTextToCanvas(stored, undefined, style);
       return centered(r.width, r.height);
     };
     if (!fixed) box = naturalBox("");
@@ -867,7 +879,7 @@ export function initTablet({
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         return;
       }
-      const r = renderTextToCanvas(text, fixed ? box : undefined);
+      const r = renderTextToCanvas(text, fixed ? box : undefined, style);
       canvas.width = r.canvas.width;
       canvas.height = r.canvas.height;
       canvas.getContext("2d")!.drawImage(r.canvas, 0, 0);
@@ -988,8 +1000,9 @@ export function initTablet({
         const c = pageRectToClient(pageIndex, box);
         return new DOMRect(c?.left ?? 0, c?.top ?? 0, c?.width ?? 0, c?.height ?? 0);
       },
-      setText(s: string) {
+      setText(s: string, st: TextStyle = style) {
         text = s;
+        style = st;
         redraw();
       },
       edit,
@@ -1030,6 +1043,8 @@ export function initTablet({
     const existing = stampAt(a, p);
     if (onlyExisting && !existing) return;
     const initial: string = existing?.contents ?? "";
+    // An existing stamp keeps its own look; a new one starts with the style used last (remembered across launches).
+    const initialStyle: TextStyle = existing ? textStyleOf(existing) : loadTextStyle();
     const existingRect: PageRect | null = existing
       ? {
           x: existing.rect.origin.x,
@@ -1052,14 +1067,21 @@ export function initTablet({
     // Dialog <-> box editor loop: "Move / resize" hides the dialog, Done brings it back with the draft.
     const preview = createBoxPreview(p.pageIndex, startBox ? { box: startBox } : { center });
     let text: string | null = null;
+    let style = initialStyle;
     let box: PageRect;
     let fixed: boolean;
     try {
       let draft = initial;
       for (;;) {
-        preview.setText(draft);
-        const r = await promptTextEx(draft, { onInput: preview.setText, anchor: preview.clientRect() });
+        preview.setText(draft, style);
+        const r = await promptTextEx(draft, {
+          onInput: preview.setText,
+          anchor: preview.clientRect(),
+          style,
+          fixed: preview.isFixed(),
+        });
         draft = r.draft;
+        style = r.style;
         if (r.move) {
           if (!(await preview.edit())) return;
           continue;
@@ -1076,6 +1098,7 @@ export function initTablet({
     const strip = (stored: string) => withTextFit(stored, false);
     const unchanged =
       strip(text) === strip(initial) &&
+      sameTextStyle(style, initialStyle) &&
       fixed === !!startBox &&
       (!fixed ||
         (startBox !== null &&
@@ -1086,7 +1109,7 @@ export function initTablet({
     if (unchanged) return;
 
     const stored = withTextFit(text, fixed);
-    const { canvas } = renderTextToCanvas(stored, fixed ? box : undefined);
+    const { canvas } = renderTextToCanvas(stored, fixed ? box : undefined, style);
     const imageData = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
     if (existing) a.deleteAnnotation(p.pageIndex, existing.id);
     a.createAnnotation(
@@ -1097,6 +1120,7 @@ export function initTablet({
         pageIndex: p.pageIndex,
         rect: { origin: { x: box.x, y: box.y }, size: { width: box.width, height: box.height } },
         contents: stored,
+        custom: textStyleCustom(style), // colour / size, kept in the PDF with the text
       },
       { imageData },
     );
@@ -1245,7 +1269,7 @@ export function initTablet({
         if (isTextStamp(o)) {
           const fit = parseTextDir(o.contents).fit;
           const box = { x: 0, y: 0, width: o.rect.size.width, height: o.rect.size.height };
-          const { canvas } = renderTextToCanvas(o.contents, fit ? box : undefined);
+          const { canvas } = renderTextToCanvas(o.contents, fit ? box : undefined, textStyleOf(o));
           ctx = { imageData: canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height) };
         } else if (item.image) {
           ctx = { data: item.image.data.slice(0), mimeType: item.image.mimeType }; // a copy: EmbedPDF may transfer it

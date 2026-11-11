@@ -4,7 +4,7 @@
 
 import { attachDictation, dictationSupported } from "./speech";
 
-/** Page units (1 unit = 1pt at scale 1) of the rendered font size. */
+/** Page units (1 unit = 1pt at scale 1) of the default rendered font size. */
 const FONT_SIZE = 16;
 /** Oversampling of the PNG relative to page units, so it stays crisp when zoomed. */
 const RENDER_SCALE = 4;
@@ -17,6 +17,58 @@ export interface RenderedText {
   /** Size of the image in page units. */
   width: number;
   height: number;
+}
+
+/** Colour and size of a text stamp. The size is in page units and only applies to stamps sized to their text. */
+export interface TextStyle {
+  /** "#rrggbb" */
+  color: string;
+  size: number;
+}
+export const DEFAULT_TEXT_STYLE: TextStyle = { color: "#000000", size: FONT_SIZE };
+export const MIN_TEXT_SIZE = 6;
+export const MAX_TEXT_SIZE = 200;
+/** Colour swatches offered in the text dialog (the colour picker covers the rest). */
+const SWATCHES = ["#000000", "#dc2626", "#2563eb", "#16a34a", "#ea580c", "#ffffff"];
+/** Key of the style inside an annotation's `custom` data (EmbedPDF stores it in the PDF as /EPDFCustom JSON). */
+const CUSTOM_KEY = "opmText";
+const STYLE_STORAGE_KEY = "opmTextStyle";
+
+/** A valid style from anything (stored JSON, annotation data): bad or missing fields fall back to the default. */
+export function normalizeTextStyle(x: unknown): TextStyle {
+  const o = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
+  const color = typeof o.color === "string" && /^#[0-9a-f]{6}$/i.test(o.color) ? o.color.toLowerCase() : DEFAULT_TEXT_STYLE.color;
+  const n = typeof o.size === "number" && Number.isFinite(o.size) ? o.size : DEFAULT_TEXT_STYLE.size;
+  return { color, size: Math.round(Math.min(MAX_TEXT_SIZE, Math.max(MIN_TEXT_SIZE, n)) * 10) / 10 };
+}
+
+const isDefaultStyle = (s: TextStyle) => s.color === DEFAULT_TEXT_STYLE.color && s.size === DEFAULT_TEXT_STYLE.size;
+
+/** The style a text stamp annotation was made with (default for stamps made before styles existed). */
+export function textStyleOf(annotation: { custom?: any }): TextStyle {
+  return normalizeTextStyle(annotation?.custom?.[CUSTOM_KEY]);
+}
+
+/** The `custom` data to put on a stamp annotation for this style (undefined for the default look). */
+export function textStyleCustom(style: TextStyle): Record<string, unknown> | undefined {
+  return isDefaultStyle(style) ? undefined : { [CUSTOM_KEY]: normalizeTextStyle(style) };
+}
+
+export const sameTextStyle = (a: TextStyle, b: TextStyle) => a.color === b.color && a.size === b.size;
+
+/** The style last used in the text dialog: remembered between launches, the starting point for new stamps. */
+export function loadTextStyle(): TextStyle {
+  try {
+    return normalizeTextStyle(JSON.parse(localStorage.getItem(STYLE_STORAGE_KEY) ?? "null"));
+  } catch {
+    return { ...DEFAULT_TEXT_STYLE };
+  }
+}
+
+export function saveTextStyle(style: TextStyle) {
+  try {
+    localStorage.setItem(STYLE_STORAGE_KEY, JSON.stringify(normalizeTextStyle(style)));
+  } catch {}
 }
 
 // Direction is stored inside the text itself as an invisible leading mark, so it round-trips through
@@ -121,8 +173,8 @@ function wrapParagraph(para: string, maxW: number, ctx: CanvasRenderingContext2D
   return lines;
 }
 
-/** Draws the text so it fills `box`: the largest font size whose word-wrapped text still fits inside it. */
-function renderFitted(paras: string[], dirs: ("rtl" | "ltr")[], box: TextBox) {
+/** Draws the text so it fills `box`: the largest font size whose word-wrapped text still fits inside it (the style's size is not used). */
+function renderFitted(paras: string[], dirs: ("rtl" | "ltr")[], box: TextBox, color: string) {
   const scale = Math.min(RENDER_SCALE, MAX_CANVAS_SIDE / Math.max(box.width, box.height, 1));
   const pad = Math.min(PADDING, 0.1 * Math.min(box.width, box.height));
   const availW = Math.max(1, box.width - pad * 2) * scale;
@@ -153,7 +205,7 @@ function renderFitted(paras: string[], dirs: ("rtl" | "ltr")[], box: TextBox) {
   canvas.height = Math.max(1, Math.ceil(box.height * scale));
   const ctx = canvas.getContext("2d")!;
   ctx.font = `${lo * scale}px ${FONT_FAMILY}`;
-  ctx.fillStyle = "#000";
+  ctx.fillStyle = color;
   ctx.textBaseline = "middle";
   const lineH = lo * scale * LINE_HEIGHT;
   lines.forEach((line, i) => {
@@ -167,20 +219,21 @@ function renderFitted(paras: string[], dirs: ("rtl" | "ltr")[], box: TextBox) {
 
 /**
  * Draws the text onto a fresh canvas. `stored` may start with a direction mark.
- * Without `box` the canvas is sized to the text (16 page units); with it the text is fitted to fill the box.
+ * Without `box` the canvas is sized to the text at `style.size` page units; with it the text is fitted to fill the box.
  */
 export function renderTextToCanvas(
   stored: string,
   box?: TextBox,
+  style: TextStyle = DEFAULT_TEXT_STYLE,
 ): { canvas: HTMLCanvasElement; width: number; height: number } {
   const { text, dir } = parseTextDir(stored);
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const dirs = paragraphDirs(lines, dir);
-  if (box) return renderFitted(lines, dirs, box);
-  const font = `${FONT_SIZE * RENDER_SCALE}px ${FONT_FAMILY}`;
+  if (box) return renderFitted(lines, dirs, box, style.color);
+  const font = `${style.size * RENDER_SCALE}px ${FONT_FAMILY}`;
   const measure = document.createElement("canvas").getContext("2d")!;
   measure.font = font;
-  const lineH = FONT_SIZE * RENDER_SCALE * LINE_HEIGHT;
+  const lineH = style.size * RENDER_SCALE * LINE_HEIGHT;
   const pad = PADDING * RENDER_SCALE;
   const textW = Math.max(...lines.map((l) => measure.measureText(l).width), 1);
 
@@ -189,7 +242,7 @@ export function renderTextToCanvas(
   canvas.height = Math.ceil(lineH * lines.length + pad * 2);
   const ctx = canvas.getContext("2d")!;
   ctx.font = font;
-  ctx.fillStyle = "#000";
+  ctx.fillStyle = style.color;
   ctx.textBaseline = "middle";
   // RTL lines (e.g. Hebrew) are shaped right-to-left and aligned to the right edge.
   lines.forEach((line, i) => {
@@ -217,8 +270,12 @@ export async function renderTextToFile(text: string): Promise<RenderedText> {
 let openDialog: HTMLDialogElement | null = null;
 
 export interface PromptOptions {
-  /** Called with the stored text (direction mark included) on every edit, for a live preview. */
-  onInput?: (stored: string) => void;
+  /** Called with the stored text (direction mark included) and the style on every edit, for a live preview. */
+  onInput?: (stored: string, style: TextStyle) => void;
+  /** The colour and size the dialog starts with. Default: the remembered one. */
+  style?: TextStyle;
+  /** The text is fitted to a box, so the box (not the size field) decides its size. */
+  fixed?: boolean;
   /**
    * Where the text will land on screen. Docks the dialog at the top/bottom edge, on the side away from it, keeps
    * the page visible behind the dialog and adds a "Move / resize" button.
@@ -233,6 +290,8 @@ export interface PromptResult {
   move: boolean;
   /** The untrimmed text typed so far, direction mark included. */
   draft: string;
+  /** The colour and size chosen in the dialog. */
+  style: TextStyle;
 }
 
 /** Opens the text dialog. `initialStored` is the stored text (may start with a direction mark). */
@@ -256,6 +315,12 @@ export function promptTextEx(initialStored = "", opts: PromptOptions = {}): Prom
           </select>
         </label>
       </div>
+      <div class="styles">
+        <span class="opt swatches" role="group" aria-label="Text colour"></span>
+        <label class="opt">Size
+          <input type="number" data-act="size" min="${MIN_TEXT_SIZE}" max="${MAX_TEXT_SIZE}" step="1" inputmode="decimal" />
+        </label>
+      </div>
       <div class="buttons">
         ${opts.anchor ? '<button type="button" data-act="move">Move / resize</button>' : ""}
         <span class="spacer"></span>
@@ -267,22 +332,69 @@ export function promptTextEx(initialStored = "", opts: PromptOptions = {}): Prom
   const textarea = dialog.querySelector("textarea")!;
   const dirSelect = dialog.querySelector<HTMLSelectElement>('[data-act="dir"]')!;
   dirSelect.value = initial.dir;
+
+  // Colour: swatches + the system colour picker. Size: page units (ignored while the text is fitted to a box).
+  let style = normalizeTextStyle(opts.style ?? loadTextStyle());
+  const swatchBox = dialog.querySelector<HTMLElement>(".swatches")!;
+  const colorInput = document.createElement("input");
+  colorInput.type = "color";
+  colorInput.title = "Custom colour";
+  colorInput.setAttribute("aria-label", "Custom colour");
+  const sizeInput = dialog.querySelector<HTMLInputElement>('[data-act="size"]')!;
+  const swatchButtons = SWATCHES.map((c) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "swatch";
+    b.style.background = c;
+    b.title = c;
+    b.setAttribute("aria-label", `Colour ${c}`);
+    b.addEventListener("click", () => setStyle({ ...style, color: c }));
+    swatchBox.append(b);
+    return b;
+  });
+  swatchBox.append(colorInput);
+  const syncStyle = () => {
+    colorInput.value = style.color;
+    swatchButtons.forEach((b, i) => b.setAttribute("aria-pressed", String(SWATCHES[i] === style.color)));
+    if (document.activeElement !== sizeInput) sizeInput.value = String(style.size);
+  };
+  const setStyle = (next: TextStyle) => {
+    style = normalizeTextStyle(next);
+    syncStyle();
+    opts.onInput?.(draft(), style);
+  };
+  colorInput.addEventListener("input", () => setStyle({ ...style, color: colorInput.value }));
+  // Typing a size: use it as soon as it is valid; the field is tidied when it loses focus.
+  sizeInput.addEventListener("input", () => {
+    const n = sizeInput.valueAsNumber;
+    if (Number.isFinite(n) && n >= MIN_TEXT_SIZE && n <= MAX_TEXT_SIZE) setStyle({ ...style, size: n });
+  });
+  sizeInput.addEventListener("blur", () => {
+    const n = sizeInput.valueAsNumber;
+    setStyle({ ...style, size: Number.isFinite(n) ? n : style.size });
+    sizeInput.value = String(style.size);
+  });
+  if (opts.fixed) {
+    sizeInput.disabled = true;
+    sizeInput.title = "The text is fitted to its box: resize the box to change its size";
+  }
   // The editing box follows the chosen direction ("auto" lets the browser pick per paragraph).
   const syncDir = () => (textarea.dir = dirSelect.value);
   const draft = () => withTextDir(textarea.value, dirSelect.value as TextDir);
   dirSelect.addEventListener("change", () => {
     syncDir();
-    opts.onInput?.(draft());
+    opts.onInput?.(draft(), style);
   });
-  textarea.addEventListener("input", () => opts.onInput?.(draft()));
+  textarea.addEventListener("input", () => opts.onInput?.(draft(), style));
   syncDir();
+  syncStyle();
   textarea.value = initial.text;
   const stopDictation = dictationSupported
     ? attachDictation(
         textarea,
         dialog.querySelector<HTMLElement>(".tools")!,
         dialog.querySelector<HTMLElement>(".voice-status")!,
-        () => opts.onInput?.(draft()),
+        () => opts.onInput?.(draft(), style),
       )
     : () => {};
   if (opts.anchor) {
@@ -323,13 +435,19 @@ export function promptTextEx(initialStored = "", opts: PromptOptions = {}): Prom
     dialog.querySelector("form")!.addEventListener("submit", () => {
       const text = textarea.value.trim();
       result = text ? withTextDir(text, dirSelect.value as TextDir) : null;
+      if (result) {
+        // A size typed but not yet committed (Apply pressed straight from the field) still counts.
+        const n = sizeInput.valueAsNumber;
+        if (!opts.fixed && Number.isFinite(n)) style = normalizeTextStyle({ ...style, size: n });
+        saveTextStyle(style); // remembered for the next stamp, also after the app is closed
+      }
     });
     dialog.addEventListener("close", () => {
       stopDictation();
       const last = draft();
       dialog.remove();
       if (openDialog === dialog) openDialog = null;
-      resolve({ result, move, draft: last });
+      resolve({ result, move, draft: last, style });
     });
     dialog.showModal();
     textarea.focus();
