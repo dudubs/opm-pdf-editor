@@ -16,6 +16,10 @@ tauri-plugin-persisted-scope = "2"
 # One window: a second launch (opening another PDF) is forwarded to the running app.
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# App updates: plain-HTTP download from the LAN build server (no TLS, so no extra native build step) + checksum.
+ureq = { version = "2", default-features = false }
+sha2 = "0.10"
 
 # Asks Windows which app opens .pdf files (AssocQueryStringW).
 [target.'cfg(windows)'.dependencies]

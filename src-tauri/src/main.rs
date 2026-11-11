@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_fs::FsExt;
@@ -401,6 +402,352 @@ mod default_app_tests {
     }
 }
 
+// ---------- app updates ----------
+//
+// Preferences → "App update". The build server on the LAN (the Bun server's /download) publishes the exe and
+// `/api/app-version` (SHA-256, size, build time). A check compares that hash with the running exe; on the user's
+// press the exe is downloaded next to the running one, verified, swapped in (a running exe can be renamed but
+// not overwritten, like `self_install`) and the app restarts into it. Plain HTTP: no TLS, so the hash is only
+// as trustworthy as the LAN.
+
+/// Tried in order. `OPM_UPDATE_URL` (a single base URL) replaces them.
+const UPDATE_SERVERS: &[&str] = &["http://opm-app.local:3000", "http://10.0.0.11:3000"];
+const UPDATE_EXE_PATH: &str = "/download/opm-pdf-editor.exe";
+
+/// Path of the exe that was swapped in, for `update_restart` (set by `update_install`).
+#[derive(Default)]
+struct InstalledUpdate(Mutex<Option<PathBuf>>);
+
+#[derive(serde::Deserialize)]
+struct RemoteBuild {
+    sha256: String,
+    size: u64,
+    built: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateInfo {
+    /// The published exe differs from the running one.
+    available: bool,
+    /// Build time of the published exe (ISO 8601).
+    built: String,
+    size: u64,
+    /// Which server answered.
+    server: String,
+}
+
+#[derive(serde::Serialize, Clone)]
+struct UpdateProgress {
+    done: u64,
+    total: u64,
+}
+
+fn update_servers() -> Vec<String> {
+    match std::env::var("OPM_UPDATE_URL") {
+        Ok(url) if !url.trim().is_empty() => vec![url.trim().trim_end_matches('/').to_owned()],
+        _ => UPDATE_SERVERS.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+fn ensure_update_supported() -> Result<(), String> {
+    if !cfg!(windows) {
+        Err("Updates are only available in the Windows app".into())
+    } else if cfg!(debug_assertions) {
+        Err("Updates are disabled in debug builds".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn http_get(url: &str) -> Result<ureq::Response, String> {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(4))
+        .timeout_read(Duration::from_secs(20))
+        .build()
+        .get(url)
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("HTTP {code}"),
+            ureq::Error::Transport(t) => t.to_string(),
+        })
+}
+
+/// The first server that answers: its base URL and the build it publishes.
+fn fetch_remote(servers: &[String]) -> Result<(String, RemoteBuild), String> {
+    let mut last = String::from("no update server is configured");
+    for base in servers {
+        let attempt = http_get(&format!("{base}/api/app-version")).and_then(|response| {
+            let text = response.into_string().map_err(|e| e.to_string())?;
+            serde_json::from_str::<RemoteBuild>(&text).map_err(|e| e.to_string())
+        });
+        match attempt {
+            Ok(build) => return Ok((base.clone(), build)),
+            Err(e) => last = format!("{base}: {e}"),
+        }
+    }
+    Err(format!("Could not reach the update server ({last})"))
+}
+
+fn hex_sha256(bytes: impl AsRef<[u8]>) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn file_sha256(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            return Ok(format!("{:x}", hasher.finalize()));
+        }
+        hasher.update(&buf[..n]);
+    }
+}
+
+fn download_inner(url: &str, remote: &RemoteBuild, dest: &Path, mut progress: impl FnMut(u64)) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    let mut reader = http_get(url)?.into_reader();
+    let mut out = std::fs::File::create(dest).map_err(|e| format!("Cannot write {}: {e}", dest.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut done = 0u64;
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| format!("Download interrupted: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).map_err(|e| format!("Cannot write {}: {e}", dest.display()))?;
+        hasher.update(&buf[..n]);
+        done += n as u64;
+        progress(done);
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    if done != remote.size || format!("{:x}", hasher.finalize()) != remote.sha256.to_lowercase() {
+        return Err("The downloaded file does not match the server's checksum. Try again.".into());
+    }
+    Ok(())
+}
+
+/// Downloads `url` to `dest` and checks size + SHA-256 against `remote`; `dest` is removed on any failure.
+fn download_verified(url: &str, remote: &RemoteBuild, dest: &Path, progress: impl FnMut(u64)) -> Result<(), String> {
+    let result = download_inner(url, remote, dest, progress);
+    if result.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    result
+}
+
+/// `new` becomes `exe`; the old one is kept as `old` (it may be running, so it is renamed, not deleted).
+fn swap_in(exe: &Path, new: &Path, old: &Path) -> Result<(), String> {
+    let _ = std::fs::remove_file(old);
+    if let Err(e) = std::fs::rename(exe, old) {
+        let _ = std::fs::remove_file(new);
+        return Err(format!("Cannot replace the app: {e}"));
+    }
+    if let Err(e) = std::fs::rename(new, exe) {
+        let _ = std::fs::rename(old, exe); // put the working copy back
+        let _ = std::fs::remove_file(new);
+        return Err(format!("Cannot replace the app: {e}"));
+    }
+    Ok(())
+}
+
+fn check_update() -> Result<UpdateInfo, String> {
+    ensure_update_supported()?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (server, remote) = fetch_remote(&update_servers())?;
+    let mine = file_sha256(&exe).map_err(|e| format!("Cannot read the running app: {e}"))?;
+    Ok(UpdateInfo {
+        available: mine != remote.sha256.to_lowercase(),
+        built: remote.built,
+        size: remote.size,
+        server,
+    })
+}
+
+fn install_update(app: &AppHandle) -> Result<(), String> {
+    ensure_update_supported()?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (server, remote) = fetch_remote(&update_servers())?;
+    if file_sha256(&exe).is_ok_and(|mine| mine == remote.sha256.to_lowercase()) {
+        return Err("Already up to date".into());
+    }
+    let new = exe.with_extension("exe.new");
+    let old = exe.with_extension("exe.old");
+    let total = remote.size;
+    let mut last_emit: Option<Instant> = None;
+    download_verified(&format!("{server}{UPDATE_EXE_PATH}"), &remote, &new, |done| {
+        // At most ~10 events a second (always the last one).
+        if done == total || last_emit.is_none_or(|t| t.elapsed() >= Duration::from_millis(100)) {
+            last_emit = Some(Instant::now());
+            let _ = app.emit("update-progress", UpdateProgress { done, total });
+        }
+    })?;
+    swap_in(&exe, &new, &old)?;
+    *app.state::<InstalledUpdate>().0.lock().unwrap() = Some(exe);
+    Ok(())
+}
+
+/// The "App update" section of Preferences is only shown where this is true.
+#[tauri::command]
+fn update_supported() -> bool {
+    ensure_update_supported().is_ok()
+}
+
+/// Asks the build server whether it has a different exe than the running one.
+#[tauri::command]
+async fn update_check() -> Result<UpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(check_update).await.map_err(|e| e.to_string())?
+}
+
+/// Downloads, verifies and swaps in the published exe (emits `update-progress`). Does not restart.
+#[tauri::command]
+async fn update_install(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || install_update(&app)).await.map_err(|e| e.to_string())?
+}
+
+/// Starts the freshly installed exe and quits. The page must have dealt with unsaved edits first.
+/// The new process waits for this one to release `<exe>.old` (see `wait_for_previous_exe`), otherwise the
+/// single-instance plugin would hand its start over to this still-running window and quit.
+#[tauri::command]
+fn update_restart(app: AppHandle, state: State<InstalledUpdate>) -> Result<(), String> {
+    let exe = state.0.lock().unwrap().clone().ok_or("No update has been installed")?;
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.env("OPM_RESTART_WAIT", exe.with_extension("exe.old"));
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.spawn().map_err(|e| format!("Cannot start the new version: {e}"))?;
+    app.exit(0);
+    Ok(())
+}
+
+/// After an update restart: wait (up to 10 s) until the previous process has exited, which is when its
+/// renamed exe can finally be deleted.
+fn wait_for_previous_exe() {
+    let Some(old) = std::env::var_os("OPM_RESTART_WAIT").map(PathBuf::from) else { return };
+    std::env::remove_var("OPM_RESTART_WAIT");
+    for _ in 0..100 {
+        if !old.exists() || std::fs::remove_file(&old).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// Serves `routes` (path -> body) over HTTP on a free local port until the process ends.
+    fn serve(routes: Vec<(&'static str, Vec<u8>)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = request.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let (status, body) = match routes.iter().find(|(p, _)| *p == path) {
+                    Some((_, body)) => ("200 OK", body.clone()),
+                    None => ("404 Not Found", b"nope".to_vec()),
+                };
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        base
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("opm-update-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn version_json(exe: &[u8]) -> Vec<u8> {
+        format!(r#"{{"sha256":"{}","size":{},"built":"2026-11-11T10:00:00.000Z"}}"#, hex_sha256(exe), exe.len()).into_bytes()
+    }
+
+    #[test]
+    fn sha256_matches_the_known_digest() {
+        assert_eq!(hex_sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let dir = scratch("hash");
+        std::fs::write(dir.join("f"), "abc").unwrap();
+        assert_eq!(file_sha256(&dir.join("f")).unwrap(), hex_sha256("abc"));
+    }
+
+    #[test]
+    fn falls_through_to_the_next_server_and_reads_the_build() {
+        let exe = b"MZ new build".to_vec();
+        let good = serve(vec![("/api/app-version", version_json(&exe))]);
+        let dead = "http://127.0.0.1:1".to_owned(); // nothing listens there
+        let (server, build) = fetch_remote(&[dead.clone(), good.clone()]).unwrap();
+        assert_eq!(server, good);
+        assert_eq!(build.size, exe.len() as u64);
+        assert_eq!(build.sha256, hex_sha256(&exe));
+        assert_eq!(build.built, "2026-11-11T10:00:00.000Z");
+        let err = fetch_remote(&[dead]).err().unwrap();
+        assert!(err.starts_with("Could not reach the update server"), "{err}");
+    }
+
+    #[test]
+    fn download_is_verified_and_swapped_in() {
+        let exe: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let base = serve(vec![
+            ("/api/app-version", version_json(&exe)),
+            ("/download/opm-pdf-editor.exe", exe.clone()),
+            ("/download/corrupt.exe", exe.iter().map(|b| b ^ 1).collect()),
+        ]);
+        let (_, remote) = fetch_remote(&[base.clone()]).unwrap();
+        let dir = scratch("swap");
+        let (target, new, old) = (dir.join("app.exe"), dir.join("app.exe.new"), dir.join("app.exe.old"));
+        std::fs::write(&target, b"MZ old build").unwrap();
+        std::fs::write(&old, b"stale").unwrap();
+
+        // A corrupted download is rejected and leaves nothing behind.
+        let err = download_verified(&format!("{base}/download/corrupt.exe"), &remote, &new, |_| {}).unwrap_err();
+        assert!(err.contains("checksum"), "{err}");
+        assert!(!new.exists());
+        // A missing file reports the HTTP status.
+        let err = download_verified(&format!("{base}/download/missing.exe"), &remote, &new, |_| {}).unwrap_err();
+        assert_eq!(err, "HTTP 404");
+
+        let mut seen = 0;
+        download_verified(&format!("{base}/download/opm-pdf-editor.exe"), &remote, &new, |done| seen = done).unwrap();
+        assert_eq!(seen, exe.len() as u64);
+        swap_in(&target, &new, &old).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), exe);
+        assert_eq!(std::fs::read(&old).unwrap(), b"MZ old build");
+        assert!(!new.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn waiting_for_the_previous_exe_returns_once_it_is_deletable() {
+        let dir = scratch("wait");
+        let old = dir.join("app.exe.old");
+        std::fs::write(&old, b"x").unwrap();
+        std::env::set_var("OPM_RESTART_WAIT", &old);
+        wait_for_previous_exe();
+        assert!(!old.exists());
+        assert!(std::env::var_os("OPM_RESTART_WAIT").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// Release builds on Windows: if the exe is not running from the app folder
 /// (`%LOCALAPPDATA%\OPM PDF Editor`), copy it there and relaunch from the copy. Running a newer exe
 /// from anywhere is therefore the whole update procedure. Never blocks startup: on any failure the
@@ -472,12 +819,17 @@ fn self_install() {
 fn self_install() {}
 
 fn main() {
+    wait_for_previous_exe();
     self_install();
     #[cfg(windows)]
     {
         if !cfg!(debug_assertions) && std::env::var_os("OPM_NO_SELF_INSTALL").is_none() {
             // Off the main thread: a few `reg.exe` calls must not delay the window.
             std::thread::spawn(register_pdf_app);
+            // The exe an update replaced is still locked while the previous process runs; try once now.
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::fs::remove_file(exe.with_extension("exe.old"));
+            }
         }
     }
     tauri::Builder::default()
@@ -498,6 +850,7 @@ fn main() {
         // Must come after the fs plugin: persists the scope that dialogs grant.
         .plugin(tauri_plugin_persisted_scope::init())
         .manage(LaunchPaths::default())
+        .manage(InstalledUpdate::default())
         .setup(|app| {
             let paths = pdf_paths(app.handle(), std::env::args().skip(1), None);
             *app.state::<LaunchPaths>().0.lock().unwrap() = paths;
@@ -512,7 +865,11 @@ fn main() {
             default_pdf_app,
             default_apps_supported,
             app_exe_exists,
-            open_default_apps_settings
+            open_default_apps_settings,
+            update_supported,
+            update_check,
+            update_install,
+            update_restart
         ])
         .run(tauri::generate_context!())
         .expect("error while running the PDF editor");

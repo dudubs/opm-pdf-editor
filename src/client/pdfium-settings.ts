@@ -7,6 +7,7 @@
 //   target    where autosave writes: the OS temp folder, a `<name>.pdf.bak` beside the file, or the file itself
 //   recovery  what to do at open / launch when a crash left a newer autosave copy behind
 //   openFit   zoom a file opens at: fit-width, fit-page, the last fit mode used, or the zoom last left
+// Plus two desktop sections that keep no settings: "Default PDF app" and "App update" (from the LAN build server).
 // Stored as one JSON object in localStorage (`opmSettings`); the drawing-style prefs have their own key
 // (see pdfium-prefs.ts).
 
@@ -178,6 +179,144 @@ async function switchDefaultApp() {
   }
 }
 
+// ---- App update (Windows desktop) ----
+// The app checks the build server on the LAN when the dialog opens; "Update now" downloads the new exe, swaps
+// it in and restarts. All of that is done by the Rust commands (update_*); this only drives the section.
+
+interface UpdateInfo {
+  available: boolean;
+  built: string;
+  size: number;
+  server: string;
+}
+
+type UpdateState =
+  | { kind: "checking" }
+  | { kind: "upToDate"; info: UpdateInfo }
+  | { kind: "available"; info: UpdateInfo }
+  | { kind: "downloading"; done: number; total: number }
+  | { kind: "installed" } // new exe is in place but the restart was declined (unsaved edits)
+  | { kind: "error"; message: string };
+
+let updateState: UpdateState = { kind: "checking" };
+let updateToken = 0;
+let updateSupported = false;
+/** Asks the page to deal with unsaved edits before the restart; false cancels it. */
+let confirmRestart: () => Promise<boolean> = async () => true;
+
+const mb = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`;
+const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+function renderUpdate(dialog: HTMLDialogElement) {
+  const group = dialog.querySelector<HTMLElement>("#settingsUpdate");
+  if (!group) return;
+  group.hidden = !updateSupported;
+  if (!updateSupported) return;
+  const status = group.querySelector<HTMLElement>("#settingsUpdateStatus")!;
+  const button = group.querySelector<HTMLButtonElement>("#settingsUpdateButton")!;
+  const hint = group.querySelector<HTMLElement>("#settingsUpdateHint")!;
+  const s = updateState;
+  const built = (info: UpdateInfo) => new Date(info.built).toLocaleString();
+  hint.textContent = "";
+  button.disabled = false;
+  switch (s.kind) {
+    case "checking":
+      status.textContent = "Checking for a new version…";
+      button.textContent = "Check again";
+      button.disabled = true;
+      break;
+    case "upToDate":
+      status.textContent = `You have the latest version (server build: ${built(s.info)}).`;
+      button.textContent = "Check again";
+      break;
+    case "available":
+      status.textContent = `A new version is available (built ${built(s.info)}, ${mb(s.info.size)}).`;
+      button.textContent = "Update now";
+      hint.textContent = "The app restarts when the update is installed. Unsaved edits are saved first.";
+      break;
+    case "downloading": {
+      const pct = s.total ? Math.floor((s.done / s.total) * 100) : 0;
+      status.textContent = `Downloading… ${mb(s.done)} of ${mb(s.total)} (${pct}%)`;
+      button.textContent = "Updating…";
+      button.disabled = true;
+      break;
+    }
+    case "installed":
+      status.textContent = "The update is installed. It starts the next time you open the app.";
+      button.textContent = "Restart now";
+      break;
+    case "error":
+      status.textContent = s.message;
+      button.textContent = "Try again";
+      break;
+  }
+}
+
+function setUpdateState(state: UpdateState) {
+  updateState = state;
+  if (defaultAppDialog?.open) renderUpdate(defaultAppDialog);
+}
+
+async function checkForUpdate() {
+  const token = ++updateToken;
+  setUpdateState({ kind: "checking" });
+  try {
+    const info = await call<UpdateInfo>("update_check");
+    if (token === updateToken) setUpdateState({ kind: info.available ? "available" : "upToDate", info });
+  } catch (err) {
+    if (token === updateToken) setUpdateState({ kind: "error", message: errorMessage(err) });
+  }
+}
+
+async function restartIntoUpdate() {
+  if (!(await confirmRestart())) return setUpdateState({ kind: "installed" });
+  try {
+    await call("update_restart"); // quits this process
+  } catch (err) {
+    setUpdateState({ kind: "error", message: errorMessage(err) });
+  }
+}
+
+async function installUpdate() {
+  ++updateToken; // drop a check that is still running
+  setUpdateState({ kind: "downloading", done: 0, total: updateState.kind === "available" ? updateState.info.size : 0 });
+  let unlisten = () => {};
+  try {
+    const { listen } = await import("@tauri-apps/api/event");
+    unlisten = await listen<{ done: number; total: number }>("update-progress", ({ payload }) =>
+      setUpdateState({ kind: "downloading", done: payload.done, total: payload.total }),
+    );
+    await call("update_install");
+  } catch (err) {
+    setUpdateState({ kind: "error", message: errorMessage(err) });
+    return;
+  } finally {
+    unlisten();
+  }
+  await restartIntoUpdate();
+}
+
+function onUpdateButton() {
+  switch (updateState.kind) {
+    case "available":
+      return void installUpdate();
+    case "installed":
+      return void restartIntoUpdate();
+    default:
+      return void checkForUpdate();
+  }
+}
+
+/** Learns (once) whether this build can update itself, then checks. A download in progress is left alone. */
+async function startUpdateCheck() {
+  updateSupported = await call<boolean>("update_supported").catch(() => false);
+  const dialog = defaultAppDialog;
+  if (dialog?.open) renderUpdate(dialog);
+  if (!updateSupported) return;
+  if (updateState.kind === "downloading" || updateState.kind === "installed") return;
+  await checkForUpdate();
+}
+
 const radio = (dialog: HTMLDialogElement, name: string, value: string) =>
   dialog.querySelector<HTMLInputElement>(`input[name="${name}"][value="${value}"]`);
 
@@ -198,12 +337,14 @@ export function openSettings() {
   awaiting = null;
   dialog.showModal();
   void refreshDefaultApp();
+  void startUpdateCheck();
 }
 
 /** Wires the static dialog markup in pdfium.html. */
-export function initSettings() {
+export function initSettings(hooks?: { confirmRestart?: () => Promise<boolean> }) {
   const dialog = dialogEl();
   if (!dialog) return;
+  if (hooks?.confirmRestart) confirmRestart = hooks.confirmRestart;
   const on = (selector: string, fn: (el: HTMLInputElement) => void) =>
     dialog.querySelectorAll<HTMLInputElement>(selector).forEach((el) => el.addEventListener("change", () => fn(el)));
   on("#settingsAutosave", (el) => update({ autosave: el.checked }));
@@ -215,6 +356,7 @@ export function initSettings() {
   dialog.addEventListener("change", () => syncDisabled(dialog));
   defaultAppDialog = dialog;
   dialog.querySelector("#settingsDefaultAppButton")?.addEventListener("click", () => void switchDefaultApp());
+  dialog.querySelector("#settingsUpdateButton")?.addEventListener("click", onUpdateButton);
   // Coming back from the Windows settings page: see what the user chose.
   window.addEventListener("focus", () => dialog.open && void refreshDefaultApp());
   dialog.addEventListener("close", () => (awaiting = null));

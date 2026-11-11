@@ -82,9 +82,33 @@ async function handleDebugLog(req: Request): Promise<Response> {
   return json({ ok: true });
 }
 
+/** The published Windows app. The desktop app's updater compares its own SHA-256 with this one. */
+const APP_EXE = "opm-pdf-editor.exe";
+let appVersionCache: { key: string; sha256: string } | null = null;
+
+/** GET /api/app-version -> { sha256, size, built } of the published exe (hash cached until the file changes). */
+async function handleAppVersion(req: Request): Promise<Response> {
+  if (req.method !== "GET") return error(405, "Method not allowed");
+  const path = join(DOWNLOAD_DIR, APP_EXE);
+  const s = await stat(path).catch(() => null);
+  if (!s?.isFile()) return error(404, "No build has been published yet");
+  const key = `${s.size}:${s.mtimeMs}`;
+  if (appVersionCache?.key !== key) {
+    const hasher = new Bun.CryptoHasher("sha256");
+    const reader = Bun.file(path).stream().getReader();
+    for (let r = await reader.read(); !r.done; r = await reader.read()) hasher.update(r.value);
+    appVersionCache = { key, sha256: hasher.digest("hex") };
+  }
+  return Response.json(
+    { sha256: appVersionCache.sha256, size: s.size, built: s.mtime.toISOString() },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+}
+
 async function handleApi(req: Request, url: URL): Promise<Response> {
   const parts = url.pathname.split("/").filter(Boolean); // ["api", "files", name?]
   if (parts[1] === "debug-log") return handleDebugLog(req);
+  if (parts[1] === "app-version") return handleAppVersion(req);
   if (parts[1] !== "files") return error(404, "Not found");
   const rawName = parts[2];
 

@@ -492,7 +492,15 @@ window.addEventListener("keydown", (e) => {
     openSettings();
   }
 });
-initSettings();
+initSettings({
+  // An update restart quits the process without the window's close request, so deal with unsaved edits here
+  // exactly as closing would (autosave, else ask).
+  confirmRestart: async () => {
+    if (!(await confirmDiscard())) return false;
+    dirty = false; // nothing left to protect
+    return true;
+  },
+});
 window.addEventListener("beforeunload", (e) => {
   if (dirty) e.preventDefault();
 });
