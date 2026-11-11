@@ -8,6 +8,7 @@
 //   target    where autosave writes: the OS temp folder, a `<name>.pdf.bak` beside the file, or the file itself
 //   recovery  what to do at open / launch when a crash left a newer autosave copy behind
 //   openFit   zoom a file opens at: fit-width, fit-page, the last fit mode used, or the zoom last left
+//   mouseGestures  the finger gestures also work with the mouse: Ctrl+double-click toggles fit, Ctrl+press-and-hold stamps text
 // Plus two desktop sections that keep no settings: "Default PDF app" and "App update" (from the LAN build server).
 // Stored as one JSON object in localStorage (`opmSettings`); the drawing-style prefs have their own key
 // (see pdfium-prefs.ts).
@@ -25,6 +26,8 @@ interface Settings {
   target: AutosaveTarget;
   recovery: RecoveryMode;
   openFit: OpenFit;
+  /** Ctrl+double-click / Ctrl+press-and-hold with the mouse do what double-tap / long press do with a finger. */
+  mouseGestures: boolean;
   /** Last fullscreen state of the desktop window; restored at launch (no dialog control). */
   fullscreen: boolean;
   /** The app that opened .pdf files before this one took over (no dialog control; see "Default PDF app"). */
@@ -35,7 +38,7 @@ const TARGETS: AutosaveTarget[] = ["temp", "sidecar", "direct"];
 const RECOVERIES: RecoveryMode[] = ["auto", "ask", "off"];
 const OPEN_FITS: OpenFit[] = ["width", "page", "lastFit", "lastDoc"];
 
-const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", fullscreen: false, previousPdfApp: null });
+const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", mouseGestures: false, fullscreen: false, previousPdfApp: null });
 
 /** Unknown / missing / wrongly typed keys fall back to the defaults (so old `{autosave}` data still loads). */
 function load(): Settings {
@@ -50,6 +53,7 @@ function load(): Settings {
         target: TARGETS.includes(p.target) ? p.target : d.target,
         recovery: RECOVERIES.includes(p.recovery) ? p.recovery : d.recovery,
         openFit: OPEN_FITS.includes(p.openFit) ? p.openFit : d.openFit,
+        mouseGestures: typeof p.mouseGestures === "boolean" ? p.mouseGestures : d.mouseGestures,
         fullscreen: typeof p.fullscreen === "boolean" ? p.fullscreen : d.fullscreen,
         previousPdfApp:
           typeof p.previousPdfApp?.name === "string" && typeof p.previousPdfApp?.exe === "string"
@@ -72,6 +76,9 @@ export const recoveryMode = (): RecoveryMode => (settings.autosave ? settings.re
 
 /** Which zoom a document opens at (see the header comment). */
 export const openFitMode = (): OpenFit => settings.openFit;
+
+/** Whether the mouse gets the finger gestures (Ctrl+double-click = fit, Ctrl+press-and-hold = text stamp). */
+export const mouseGesturesEnabled = () => settings.mouseGestures;
 
 export const isFullscreenSaved = () => settings.fullscreen;
 export const setFullscreenSaved = (fullscreen: boolean) => update({ fullscreen });
@@ -377,6 +384,7 @@ export function openSettings() {
   select(dialog, "settingsTarget").value = settings.target;
   select(dialog, "settingsRecovery").value = settings.recovery;
   select(dialog, "settingsOpenFit").value = settings.openFit;
+  dialog.querySelector<HTMLInputElement>("#settingsMouseGestures")!.checked = settings.mouseGestures;
   syncDisabled(dialog);
   syncHints(dialog);
   layoutDialog(dialog);
@@ -397,6 +405,7 @@ export function initSettings(hooks?: { confirmRestart?: () => Promise<boolean> }
   on("#settingsAutosave", (el) => update({ autosave: el.checked }));
   on("#settingsOnPage", (el) => update({ onPage: el.checked }));
   on("#settingsOnClose", (el) => update({ onClose: el.checked }));
+  on("#settingsMouseGestures", (el) => update({ mouseGestures: el.checked }));
   const onSelect = (id: string, fn: (value: string) => void) =>
     select(dialog, id).addEventListener("change", (e) => fn((e.target as HTMLSelectElement).value));
   onSelect("settingsTarget", (value) => update({ target: value as AutosaveTarget }));

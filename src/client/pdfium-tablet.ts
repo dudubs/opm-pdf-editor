@@ -3,7 +3,8 @@
 //   finger scrolls (one finger), a tap on a PDF link follows it, pinch-zooms (EmbedPDF's own gesture), double-tap toggles fit-page /
 //          fit-width, a long press starts a text stamp: lift without moving for text centred on that point at the
 //          default font size, or keep the finger down and drag to draw the box the text will fill
-//   mouse  never draws; it only interacts with existing annotations
+//   mouse  never draws; it only interacts with existing annotations. With the "Finger gestures with the mouse"
+//          preference on it also gets Ctrl+double-click = toggle fit and Ctrl+press-and-hold = text stamp (see onMouse)
 //
 // Text stamps (Hebrew-safe: text is rendered to an image, the source text stays in /Contents) are also
 // reachable outside tablet mode: the "Text" button (or EmbedPDF's own Text tool) arms a one-shot
@@ -14,6 +15,7 @@
 // is done here. Pointer events are filtered in the capture phase on the viewer's host element, before
 // they reach the plugin's listeners inside the shadow DOM.
 
+import { mouseGesturesEnabled } from "./pdfium-settings";
 import { parseTextDir, promptTextEx, renderTextToCanvas, withTextFit } from "./textStamp";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -389,6 +391,7 @@ export function initTablet({
     });
   }
   function cancelArea() {
+    window.removeEventListener("selectstart", keepSelection, true);
     area = null;
     areaEl.style.display = "none";
     window.removeEventListener("touchmove", blockTouchMove);
@@ -631,6 +634,61 @@ export function initTablet({
     }
   }
 
+  // Mouse gestures (opt-in preference): the finger's double-tap and long press, for the mouse, with Ctrl held
+  // (a plain double-click / hold keeps its normal meaning). Only on empty
+  // page area (presses on an annotation keep selecting / moving it) and only when no tool uses the mouse for
+  // strokes (the pointer / pan tool, or tablet mode where the mouse never draws).
+  let mouseHold: { x: number; y: number } | null = null;
+  let mouseHoldTimer: ReturnType<typeof setTimeout> | null = null;
+  let mouseHoldDone = 0; // timeStamp of the release that ended a hold; the click that follows is not a double-click
+  const cancelMouseHold = () => {
+    if (mouseHoldTimer) clearTimeout(mouseHoldTimer);
+    mouseHoldTimer = null;
+    mouseHold = null;
+  };
+  function mouseGesturesOn(): boolean {
+    if (!mouseGesturesEnabled() || erasing) return false;
+    const tool = activeToolId();
+    return tool === null || (tablet && tool === "ink");
+  }
+  const keepSelection = (ev: Event) => ev.preventDefault();
+
+  function onMouse(e: PointerEvent) {
+    if (e.type === "pointerdown") {
+      cancelMouseHold();
+      if (e.button !== 0 || !e.isPrimary || !e.ctrlKey || !mouseGesturesOn() || isAnnotationTarget(e)) return;
+      mouseHold = { x: e.clientX, y: e.clientY };
+      mouseHoldTimer = setTimeout(() => {
+        const h = mouseHold;
+        cancelMouseHold();
+        if (!h) return;
+        area = null;
+        armArea(h.x, h.y);
+        // Dragging out the box must not select page text underneath.
+        if (area) window.addEventListener("selectstart", keepSelection, true);
+      }, LONG_PRESS_MS);
+      return;
+    }
+    if (area) {
+      // The hold fired: this press now belongs to the text box, not to EmbedPDF's tool.
+      e.stopPropagation();
+      if (e.type === "pointermove") {
+        if (e.buttons === 0) cancelArea();
+        else moveArea(e.clientX, e.clientY);
+      } else {
+        mouseHoldDone = e.timeStamp;
+        if (e.type === "pointerup") finishArea();
+        else cancelArea();
+      }
+      return;
+    }
+    if (e.type === "pointermove") {
+      if (mouseHold && Math.hypot(e.clientX - mouseHold.x, e.clientY - mouseHold.y) > TAP_MAX_MOVE) cancelMouseHold();
+    } else {
+      cancelMouseHold();
+    }
+  }
+
   // One-shot text placement: the next press on a page opens the text dialog there. The press and
   // everything that follows from the same pointer is kept away from EmbedPDF's active tool.
   let textArmed = false;
@@ -661,6 +719,7 @@ export function initTablet({
       }
       return;
     }
+    if (e.pointerType === "mouse") onMouse(e);
     if (!tablet) return;
     // In tablet mode the pen always inks: whatever other tool or feature was used last (highlighter, shapes,
     // select, ...), the pen coming over the page brings ink back. Hover precedes the touch, so the tool
@@ -691,12 +750,19 @@ export function initTablet({
   for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) {
     target.addEventListener(type, (e) => onPointer(e as PointerEvent), { capture: true });
   }
-  // Double-click an existing text stamp to edit it (mouse; touch uses a long press).
+  // Double-click an existing text stamp to edit it (mouse; touch uses a long press). On empty page it toggles
+  // fit with Ctrl held, when the mouse gestures preference is on.
   target.addEventListener(
     "dblclick",
     (e) => {
       if (!inContent(e)) return;
-      void openTextStamp(e.clientX, e.clientY, { onlyExisting: true });
+      const a = annScope();
+      const p = pointToPage(e.clientX, e.clientY);
+      if (a && p && stampAt(a, p)) {
+        void openTextStamp(e.clientX, e.clientY, { onlyExisting: true });
+      } else if (e.ctrlKey && mouseGesturesOn() && !isAnnotationTarget(e) && e.timeStamp - mouseHoldDone > 700) {
+        toggleFit(e.clientX, e.clientY);
+      }
     },
     { capture: true },
   );
@@ -932,16 +998,9 @@ export function initTablet({
     };
   }
 
-  async function openTextStamp(
-    clientX: number,
-    clientY: number,
-    { onlyExisting = false, area }: { onlyExisting?: boolean; area?: PageRect & { pageIndex: number } } = {},
-  ) {
-    const a = annScope();
-    const p = pointToPage(clientX, clientY);
-    if (!a || !p) return;
-
-    const existing = (a.getAnnotations({ pageIndex: p.pageIndex }) as any[])
+  /** The text stamp (a Stamp with source text in /Contents) under a page point, if any. */
+  function stampAt(a: any, p: { pageIndex: number; x: number; y: number }): any {
+    return (a.getAnnotations({ pageIndex: p.pageIndex }) as any[])
       .map((t) => t.object)
       .find(
         (o) =>
@@ -952,6 +1011,18 @@ export function initTablet({
           p.y >= o.rect.origin.y &&
           p.y <= o.rect.origin.y + o.rect.size.height,
       );
+  }
+
+  async function openTextStamp(
+    clientX: number,
+    clientY: number,
+    { onlyExisting = false, area }: { onlyExisting?: boolean; area?: PageRect & { pageIndex: number } } = {},
+  ) {
+    const a = annScope();
+    const p = pointToPage(clientX, clientY);
+    if (!a || !p) return;
+
+    const existing = stampAt(a, p);
     if (onlyExisting && !existing) return;
     const initial: string = existing?.contents ?? "";
     const existingRect: PageRect | null = existing
