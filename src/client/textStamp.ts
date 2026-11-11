@@ -247,7 +247,7 @@ export function promptTextEx(initialStored = "", opts: PromptOptions = {}): Prom
       <h3></h3>
       <textarea rows="5" spellcheck="false" placeholder="Type text…"></textarea>
       ${dictationSupported ? '<div class="voice-status" dir="auto"></div>' : ""}
-      <div class="buttons">
+      <div class="tools">
         <label class="dir">Direction
           <select data-act="dir">
             <option value="auto">Auto</option>
@@ -255,6 +255,8 @@ export function promptTextEx(initialStored = "", opts: PromptOptions = {}): Prom
             <option value="ltr">Left to right</option>
           </select>
         </label>
+      </div>
+      <div class="buttons">
         ${opts.anchor ? '<button type="button" data-act="move">Move / resize</button>' : ""}
         <span class="spacer"></span>
         <button type="button" data-act="cancel">Cancel</button>
@@ -278,7 +280,7 @@ export function promptTextEx(initialStored = "", opts: PromptOptions = {}): Prom
   const stopDictation = dictationSupported
     ? attachDictation(
         textarea,
-        dialog.querySelector<HTMLElement>(".buttons")!,
+        dialog.querySelector<HTMLElement>(".tools")!,
         dialog.querySelector<HTMLElement>(".voice-status")!,
         () => opts.onInput?.(draft()),
       )

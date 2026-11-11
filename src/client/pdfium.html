@@ -41,30 +41,62 @@
       html.tablet, html.tablet body { touch-action: pan-x pan-y; }
       html.tablet #viewer { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
       html.tablet #empty button, html.tablet #empty select { min-height: 40px; }
+      /* Dialog colors: the same palette as EmbedPDF's toolbar (its "system" theme), so app dialogs match the bar
+         in light and dark mode. (`Canvas` would stay white: the page itself does not opt in to a color scheme.) */
+      #textStampDialog, #settingsDialog {
+        color-scheme: light; --surface: #fff; --surface-alt: #f1f3f5; --input: #fff; --text: #111827; --muted: #6b7280;
+        --border: #d1d5db; --hover: #f3f4f6; --active: #e5e7eb; --accent: #3b82f6; --accent-hover: #2563eb;
+        --on-accent: #fff; --ring: #bfdbfe; --danger: #ef4444; --overlay: rgba(0, 0, 0, 0.5);
+      }
+      @media (prefers-color-scheme: dark) {
+        #textStampDialog, #settingsDialog {
+          color-scheme: dark; --surface: #1f2937; --surface-alt: #374151; --input: #374151; --text: #f9fafb; --muted: #9ca3af;
+          --border: #4b5563; --hover: #374151; --active: #4b5563; --accent: #60a5fa; --accent-hover: #3b82f6;
+          --on-accent: #111827; --ring: #1e40af; --danger: #f87171; --overlay: rgba(0, 0, 0, 0.7);
+        }
+      }
       /* Text stamp dialog (tablet gesture: long press, optionally drag a box). */
-      #textStampDialog { border: 1px solid #8886; border-radius: 10px; padding: 16px;
-        width: min(480px, calc(100vw - 32px)); background: Canvas; color: CanvasText; }
-      #textStampDialog::backdrop { background: rgba(0, 0, 0, 0.4); }
-      #textStampDialog h3 { margin: 0 0 8px; font-size: 14px; }
-      #textStampDialog textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 18px;
-        padding: 8px; resize: vertical; user-select: text; -webkit-user-select: text; }
-      #textStampDialog .buttons { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+      #textStampDialog { border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+        width: min(480px, calc(100vw - 32px)); background: var(--surface); color: var(--text);
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); }
+      #textStampDialog::backdrop { background: var(--overlay); }
+      #textStampDialog h3 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+      #textStampDialog textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 18px; line-height: 1.35;
+        padding: 8px 10px; resize: vertical; user-select: text; -webkit-user-select: text;
+        background: var(--input); color: var(--text); border: 1px solid var(--border); border-radius: 8px; outline: none; }
+      #textStampDialog textarea::placeholder { color: var(--muted); }
+      #textStampDialog textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+      /* Two rows: input tools (dictation on the left, text direction on the right), then the actions. */
+      #textStampDialog .tools, #textStampDialog .buttons { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+      #textStampDialog .tools { flex-wrap: wrap; }
+      #textStampDialog .tools .dir:not(:first-child) { margin-left: auto; }
       #textStampDialog .buttons .spacer { flex: 1; }
-      #textStampDialog .dir { display: flex; align-items: center; gap: 6px; }
-      #textStampDialog .voice-status { min-height: 1.2em; margin-top: 4px; font-size: 12px; opacity: 0.7; }
-      #textStampDialog button[data-act="voice"][aria-pressed="true"] { background: #c62828; color: #fff; border-color: #c62828; }
+      #textStampDialog .dir { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+      #textStampDialog .voice-status { min-height: 1.2em; margin-top: 4px; font-size: 12px; color: var(--muted); }
+      #textStampDialog button, #textStampDialog select { font: inherit; font-size: 13px; color: var(--text);
+        background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px;
+        cursor: pointer; }
+      #textStampDialog select { padding: 6px 8px; }
+      #textStampDialog button:hover:not(:disabled), #textStampDialog select:hover { background: var(--active); }
+      #textStampDialog button:focus-visible, #textStampDialog select:focus-visible { outline: none;
+        border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+      #textStampDialog button:disabled { opacity: 0.45; cursor: default; }
+      #textStampDialog button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent);
+        font-weight: 600; }
+      #textStampDialog button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+      #textStampDialog button[data-act="voice"][aria-pressed="true"] { background: var(--danger); border-color: var(--danger);
+        color: #fff; }
       /* With the live preview on the page: docked top/bottom (inline style), page stays visible behind it. */
       #textStampDialog.with-preview { padding: 12px; }
       #textStampDialog.with-preview::backdrop { background: transparent; }
-      #textStampDialog.with-preview .buttons { flex-wrap: wrap; }
-      html.tablet #textStampDialog button { min-height: 40px; }
+      html.tablet #textStampDialog button, html.tablet #textStampDialog select { min-height: 40px; }
       /* Preferences dialog (desktop): category list on the left, one category's settings on the right.
          `.compact` (set from the script on tablets / narrow windows) turns the list into a row of tabs. */
-      #settingsDialog { border: 1px solid #8886; border-radius: 10px; padding: 0; overflow: hidden;
+      #settingsDialog { border: 1px solid var(--border); border-radius: 12px; padding: 0; overflow: hidden;
         width: min(640px, calc(100vw - 32px)); height: min(440px, calc(100vh - 32px));
-        background: Canvas; color: CanvasText; }
+        background: var(--surface); color: var(--text); }
       #settingsDialog[open] { display: flex; flex-direction: column; }
-      #settingsDialog::backdrop { background: rgba(0, 0, 0, 0.4); }
+      #settingsDialog::backdrop { background: var(--overlay); }
       #settingsDialog [hidden] { display: none !important; }
       #settingsDialog header { padding: 12px 18px; border-bottom: 1px solid #8884; }
       #settingsDialog h3 { margin: 0; font-size: 15px; }
