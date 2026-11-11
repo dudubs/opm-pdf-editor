@@ -2,6 +2,8 @@
 // The stamp itself is created in main.ts; the source text travels with the annotation
 // (/OPMText in the PDF, see the pdf.js fork) so it can be edited later.
 
+import { attachDictation, dictationSupported } from "./speech";
+
 /** Page units (1 unit = 1pt at scale 1) of the rendered font size. */
 const FONT_SIZE = 16;
 /** Oversampling of the PNG relative to page units, so it stays crisp when zoomed. */
@@ -244,6 +246,7 @@ export function promptTextEx(initialStored = "", opts: PromptOptions = {}): Prom
     <form method="dialog">
       <h3></h3>
       <textarea rows="5" spellcheck="false" placeholder="Type text…"></textarea>
+      ${dictationSupported ? '<div class="voice-status" dir="auto"></div>' : ""}
       <div class="buttons">
         <label class="dir">Direction
           <select data-act="dir">
@@ -272,6 +275,14 @@ export function promptTextEx(initialStored = "", opts: PromptOptions = {}): Prom
   textarea.addEventListener("input", () => opts.onInput?.(draft()));
   syncDir();
   textarea.value = initial.text;
+  const stopDictation = dictationSupported
+    ? attachDictation(
+        textarea,
+        dialog.querySelector<HTMLElement>(".buttons")!,
+        dialog.querySelector<HTMLElement>(".voice-status")!,
+        () => opts.onInput?.(draft()),
+      )
+    : () => {};
   if (opts.anchor) {
     dialog.classList.add("with-preview");
     textarea.rows = 3;
@@ -312,6 +323,7 @@ export function promptTextEx(initialStored = "", opts: PromptOptions = {}): Prom
       result = text ? withTextDir(text, dirSelect.value as TextDir) : null;
     });
     dialog.addEventListener("close", () => {
+      stopDictation();
       const last = draft();
       dialog.remove();
       if (openDialog === dialog) openDialog = null;

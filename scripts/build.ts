@@ -41,6 +41,7 @@ if (!desktop) {
   await cp(join(root, "src", "client", "styles.css"), join(out, "assets", "styles.css"));
 }
 await cp(join(root, "src", "client", "pdfium.html"), join(out, "pdfium.html"));
+await cp(join(root, "src", "client", "speech-test.html"), join(out, "speech-test.html"));
 
 if (clientOnly) {
   console.log("Client rebuilt");

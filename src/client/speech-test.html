@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Speech test</title>
+<style>
+  :root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+  body { max-width: 760px; margin: 24px auto; padding: 0 16px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+  button, select { font: inherit; padding: 8px 14px; }
+  button.rec { background: #c62828; color: #fff; border: 0; border-radius: 6px; }
+  button.rec[aria-pressed="true"] { background: #2e7d32; }
+  #out { min-height: 140px; border: 1px solid #8887; border-radius: 6px; padding: 10px; font-size: 20px; line-height: 1.5; white-space: pre-wrap; }
+  #out .interim { opacity: .55; }
+  #info, #log { font: 13px ui-monospace, monospace; white-space: pre-wrap; }
+  #log { max-height: 260px; overflow: auto; border: 1px solid #8887; border-radius: 6px; padding: 8px; }
+  .bad { color: #c62828; } .ok { color: #2e7d32; }
+</style>
+</head>
+<body>
+<h1>Web Speech API test</h1>
+<div id="info"></div>
+
+<div class="row">
+  <label>Language
+    <select id="lang">
+      <option value="he-IL" selected>Hebrew (he-IL)</option>
+      <option value="en-US">English (en-US)</option>
+      <option value="ar-SA">Arabic (ar-SA)</option>
+      <option value="ru-RU">Russian (ru-RU)</option>
+    </select>
+  </label>
+  <label><input type="checkbox" id="cont" checked> continuous</label>
+  <label><input type="checkbox" id="interim" checked> interim results</label>
+  <label><input type="checkbox" id="local"> processLocally (offline)</label>
+</div>
+
+<div class="row">
+  <button id="btn" class="rec" aria-pressed="false">Start</button>
+  <button id="copy">Copy</button>
+  <button id="clear">Clear</button>
+  <span id="state"></span>
+</div>
+
+<div id="out" dir="auto"></div>
+
+<h2 style="font-size:16px">Event log</h2>
+<div id="log"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const out = $("out"), logEl = $("log"), btn = $("btn"), stateEl = $("state");
+let rec = null, running = false, finalText = "";
+const t0 = performance.now();
+
+function log(msg, cls) {
+  const line = document.createElement("div");
+  if (cls) line.className = cls;
+  line.textContent = `[${((performance.now() - t0) / 1000).toFixed(2)}s] ${msg}`;
+  logEl.prepend(line);
+}
+function renderInfo() {
+  $("info").innerHTML =
+    `SpeechRecognition: ${SR ? '<span class="ok">available</span>' : '<span class="bad">NOT available</span>'}\n` +
+    `secure context: ${isSecureContext ? '<span class="ok">yes</span>' : '<span class="bad">no (mic needs https or localhost)</span>'}\n` +
+    `online: ${navigator.onLine ? "yes" : '<span class="bad">no</span>'}\n` +
+    `tauri: ${"__TAURI_INTERNALS__" in window ? "yes" : "no"}\n` +
+    `UA: ${navigator.userAgent}`;
+}
+addEventListener("online", () => { renderInfo(); log("network: online"); });
+addEventListener("offline", () => { renderInfo(); log("network: OFFLINE", "bad"); });
+renderInfo();
+
+function render(interim) {
+  out.textContent = "";
+  out.append(finalText);
+  if (interim) { const s = document.createElement("span"); s.className = "interim"; s.textContent = interim; out.append(s); }
+}
+
+function start() {
+  if (!SR) { log("SpeechRecognition is not supported here", "bad"); return; }
+  rec = new SR();
+  rec.lang = $("lang").value;
+  rec.continuous = $("cont").checked;
+  rec.interimResults = $("interim").checked;
+  rec.maxAlternatives = 1;
+  if ($("local").checked) {
+    if ("processLocally" in rec) { rec.processLocally = true; log("processLocally = true"); }
+    else log("processLocally not supported by this engine", "bad");
+  }
+  for (const ev of ["audiostart", "soundstart", "speechstart", "speechend", "soundend", "audioend", "nomatch"]) {
+    rec.addEventListener(ev, () => log(ev));
+  }
+  rec.onstart = () => { running = true; btn.textContent = "Stop"; btn.setAttribute("aria-pressed", "true"); stateEl.textContent = "listening…"; log(`start (lang=${rec.lang})`, "ok"); };
+  rec.onresult = (e) => {
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i], text = r[0].transcript;
+      if (r.isFinal) { finalText += text + " "; log(`final (${r[0].confidence?.toFixed(2)}): ${text}`, "ok"); }
+      else interim += text;
+    }
+    render(interim);
+  };
+  rec.onerror = (e) => log(`error: ${e.error}${e.message ? " – " + e.message : ""}`, "bad");
+  rec.onend = () => { running = false; btn.textContent = "Start"; btn.setAttribute("aria-pressed", "false"); stateEl.textContent = ""; log("end"); };
+  try { rec.start(); } catch (err) { log(`start() threw: ${err}`, "bad"); }
+}
+
+btn.onclick = () => { if (running) rec.stop(); else start(); };
+$("copy").onclick = async () => { try { await navigator.clipboard.writeText(out.textContent); log("copied"); } catch (e) { log(`copy failed: ${e}`, "bad"); } };
+$("clear").onclick = () => { finalText = ""; render(""); logEl.textContent = ""; };
+
+// Does this engine have an on-device Hebrew pack? (newer Chromium only)
+if (SR && typeof SR.available === "function") {
+  SR.available({ langs: ["he-IL"], processLocally: true })
+    .then((r) => log(`SpeechRecognition.available(he-IL, local): ${r}`))
+    .catch((e) => log(`available() failed: ${e}`));
+}
+</script>
+</body>
+</html>
