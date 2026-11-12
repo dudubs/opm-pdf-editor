@@ -103,6 +103,39 @@ pub fn inset(rect: Rect, d: u32) -> Rect {
     }
 }
 
+/// Whether `rect` shows enough of itself (a title bar's worth) inside one of the screen `areas` to be reachable.
+pub fn reachable(rect: Rect, areas: &[Rect]) -> bool {
+    const MIN_W: i64 = 120;
+    const MIN_H: i64 = 60;
+    if rect.w < 200 || rect.h < 150 {
+        return false;
+    }
+    areas.iter().any(|a| {
+        let w = (rect.x as i64 + rect.w as i64).min(a.x as i64 + a.w as i64) - (rect.x as i64).max(a.x as i64);
+        let h = (rect.y as i64 + rect.h as i64).min(a.y as i64 + a.h as i64) - (rect.y as i64).max(a.y as i64);
+        w >= MIN_W && h >= MIN_H
+    })
+}
+
+/// The work areas of all connected monitors.
+fn screen_areas(window: &WebviewWindow) -> Vec<Rect> {
+    window
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let work = m.work_area();
+            Rect { x: work.position.x, y: work.position.y, w: work.size.width, h: work.size.height }
+        })
+        .collect()
+}
+
+/// Regular size, centred: the fallback when the remembered placement is unusable.
+fn recentre(window: &WebviewWindow) {
+    let _ = window.set_size(LogicalSize::new(REGULAR.0, REGULAR.1));
+    let _ = window.center();
+}
+
 /// How the first window looked before the split, so the last one can get it back.
 struct Original {
     position: PhysicalPosition<i32>,
@@ -302,6 +335,12 @@ fn tell_fullscreen(app: &AppHandle, label: &str, on: bool) {
 /// fullscreen / maximised and find the screen area to split. False when there is no screen to split.
 fn begin_split(app: &AppHandle, label: &str) -> bool {
     let Some(window) = app.get_webview_window(label) else { return false };
+    // A minimised window reports a position of about (-32000, -32000) and no size; bring it back first,
+    // otherwise that is what the last window would be "restored" to.
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+        std::thread::sleep(Duration::from_millis(300));
+    }
     let fullscreen = window.is_fullscreen().unwrap_or(false);
     let maximized = window.is_maximized().unwrap_or(false);
     if fullscreen {
@@ -448,9 +487,29 @@ pub fn window_closed(app: &AppHandle, label: &str) {
 }
 
 fn restore(app: &AppHandle, window: &WebviewWindow, original: Original) {
+    // Whatever state the window is in (it may have been minimised or hidden while the split closed), it must
+    // end up visible and on a screen.
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    let _ = window.show();
     let _ = window.set_min_size(Some(LogicalSize::new(NORMAL_MIN.0, NORMAL_MIN.1)));
-    let _ = window.set_size(original.size);
-    let _ = window.set_position(original.position);
+    let placement = Rect {
+        x: original.position.x,
+        y: original.position.y,
+        w: original.size.width,
+        h: original.size.height,
+    };
+    if reachable(placement, &screen_areas(window)) {
+        let _ = window.set_size(original.size);
+        let _ = window.set_position(original.position);
+    } else {
+        recentre(window);
+    }
+    if original.maximized || original.fullscreen {
+        // Let the new placement settle first: maximising / fullscreen remember where the window was.
+        std::thread::sleep(Duration::from_millis(100));
+    }
     if original.maximized {
         let _ = window.maximize();
     }
@@ -458,6 +517,17 @@ fn restore(app: &AppHandle, window: &WebviewWindow, original: Original) {
         let _ = window.set_fullscreen(true);
         tell_fullscreen(app, window.label(), true);
     }
+    if !original.maximized && !original.fullscreen {
+        // Last check: if the window still is not on a screen, bring it back.
+        std::thread::sleep(Duration::from_millis(100));
+        if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
+            let rect = Rect { x: pos.x, y: pos.y, w: size.width, h: size.height };
+            if !reachable(rect, &screen_areas(window)) {
+                recentre(window);
+            }
+        }
+    }
+    let _ = window.set_focus();
 }
 
 #[cfg(test)]
@@ -507,6 +577,20 @@ mod tests {
         assert_eq!(c[0].x - AREA.x, gap as i32);
         assert_eq!(c[0].y - AREA.y, gap as i32);
         assert_eq!(inset(Rect { x: 0, y: 0, w: 3, h: 3 }, 8).w, 1);
+    }
+
+    #[test]
+    fn unusable_placements_are_not_reachable() {
+        let screens = [Rect { x: 0, y: 0, w: 1920, h: 1040 }, Rect { x: 1920, y: 0, w: 1280, h: 1000 }];
+        let win = |x, y, w, h| Rect { x, y, w, h };
+        assert!(reachable(win(100, 100, 1280, 860), &screens));
+        assert!(reachable(win(1500, 100, 1280, 860), &screens)); // spans both screens
+        assert!(reachable(win(-8, -8, 1936, 1056), &screens)); // maximised frame
+        assert!(!reachable(win(-32000, -32000, 0, 0), &screens)); // minimised
+        assert!(!reachable(win(-32000, -32000, 1280, 860), &screens));
+        assert!(!reachable(win(100, 100, 0, 0), &screens));
+        assert!(!reachable(win(4000, 100, 1280, 860), &screens)); // monitor unplugged
+        assert!(!reachable(win(1900, 1030, 1280, 860), &screens)); // only a corner shows
     }
 
     #[test]
