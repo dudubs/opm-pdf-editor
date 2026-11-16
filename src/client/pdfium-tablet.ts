@@ -75,6 +75,7 @@ interface Caps {
   im: any;
   docs: any;
   scroll: any;
+  rotate?: any;
 }
 
 export interface TabletController {
@@ -270,6 +271,80 @@ export function initTablet({
       width: r.width * f.zoom,
       height: r.height * f.zoom,
     };
+  }
+
+  // ---------- page rotation ----------
+  // Everything on screen (pointToPage, pageFrame, the text box preview) is in displayed page units. EmbedPDF
+  // keeps annotations in the page's own unrotated space, so on a rotated page a displayed point has to be
+  // mapped, and a stamp has to be turned back (annotation.rotation) to stay upright on screen.
+
+  /** Quarter turns (clockwise) the page is shown rotated by: its own /Rotate plus the viewer's rotation. */
+  function pageRotation(pageIndex: number): 0 | 1 | 2 | 3 {
+    const id = docId();
+    if (!caps || !id) return 0;
+    let r = 0;
+    try {
+      r += caps.docs.getActiveDocument?.()?.pages?.[pageIndex]?.rotation ?? 0;
+      r += caps.rotate?.forDocument(id).getRotation() ?? 0;
+    } catch {}
+    return (((r % 4) + 4) % 4) as 0 | 1 | 2 | 3;
+  }
+
+  /** Displayed page size -> the page's own (unrotated) size. */
+  function unrotatedSize(pageIndex: number, f: { width: number; height: number }) {
+    return pageRotation(pageIndex) % 2 ? { w: f.height, h: f.width } : { w: f.width, h: f.height };
+  }
+
+  /** A displayed page point as a point in the annotation space of the page. */
+  function toAnnotationSpace(pageIndex: number, p: { x: number; y: number }) {
+    const f = pageFrame(pageIndex);
+    const r = pageRotation(pageIndex);
+    if (!f || !r) return { x: p.x, y: p.y };
+    const { w, h } = unrotatedSize(pageIndex, f);
+    if (r === 1) return { x: p.y, y: h - p.x };
+    if (r === 2) return { x: w - p.x, y: h - p.y };
+    return { x: w - p.y, y: p.x };
+  }
+
+  /** A point in the annotation space of the page as a displayed page point (inverse of toAnnotationSpace). */
+  function fromAnnotationSpace(pageIndex: number, p: { x: number; y: number }) {
+    const f = pageFrame(pageIndex);
+    const r = pageRotation(pageIndex);
+    if (!f || !r) return { x: p.x, y: p.y };
+    const { w, h } = unrotatedSize(pageIndex, f);
+    if (r === 1) return { x: h - p.y, y: p.x };
+    if (r === 2) return { x: w - p.x, y: h - p.y };
+    return { x: p.y, y: w - p.x };
+  }
+
+  /** Where an annotation's rect appears on the displayed page. */
+  function displayedRect(pageIndex: number, rect: any): PageRect {
+    const a = fromAnnotationSpace(pageIndex, rect.origin);
+    const b = fromAnnotationSpace(pageIndex, { x: rect.origin.x + rect.size.width, y: rect.origin.y + rect.size.height });
+    return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) };
+  }
+
+  /**
+   * The rect and picture for a stamp that shows as the displayed box `box` with its text upright on screen. EmbedPDF
+   * keeps stamps in the page's own space, so on a rotated page the stamp's rect is the box turned into that space and
+   * the picture is turned the opposite way, which the page rotation then undoes. (EmbedPDF's own `rotation` field is
+   * not used: its pictures go blank for quarter turns once the stamp is redrawn or saved.)
+   */
+  function uprightStamp(pageIndex: number, box: PageRect, canvas: HTMLCanvasElement) {
+    const r = pageRotation(pageIndex);
+    const c = toAnnotationSpace(pageIndex, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    const w = r % 2 ? box.height : box.width;
+    const h = r % 2 ? box.width : box.height;
+    const rect = { origin: { x: c.x - w / 2, y: c.y - h / 2 }, size: { width: w, height: h } };
+    if (!r) return { rect, imageData: canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height) };
+    const turned = document.createElement("canvas");
+    turned.width = r % 2 ? canvas.height : canvas.width;
+    turned.height = r % 2 ? canvas.width : canvas.height;
+    const ctx = turned.getContext("2d")!;
+    ctx.translate(turned.width / 2, turned.height / 2);
+    ctx.rotate((-r * Math.PI) / 2);
+    ctx.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+    return { rect, imageData: ctx.getImageData(0, 0, turned.width, turned.height) };
   }
 
   // ---------- eraser ----------
@@ -1048,13 +1123,11 @@ export function initTablet({
     return (a.getAnnotations({ pageIndex: p.pageIndex }) as any[])
       .map((t) => t.object)
       .find(
-        (o) =>
-          o.type === STAMP &&
-          o.contents &&
-          p.x >= o.rect.origin.x &&
-          p.x <= o.rect.origin.x + o.rect.size.width &&
-          p.y >= o.rect.origin.y &&
-          p.y <= o.rect.origin.y + o.rect.size.height,
+        (o) => {
+          if (o.type !== STAMP || !o.contents) return false;
+          const r = displayedRect(p.pageIndex, o.rect);
+          return p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height;
+        },
       );
   }
 
@@ -1072,14 +1145,7 @@ export function initTablet({
     const initial: string = existing?.contents ?? "";
     // An existing stamp keeps its own look; a new one starts with the style used last (remembered across launches).
     const initialStyle: TextStyle = existing ? textStyleOf(existing) : loadTextStyle();
-    const existingRect: PageRect | null = existing
-      ? {
-          x: existing.rect.origin.x,
-          y: existing.rect.origin.y,
-          width: existing.rect.size.width,
-          height: existing.rect.size.height,
-        }
-      : null;
+    const existingRect: PageRect | null = existing ? displayedRect(p.pageIndex, existing.rect) : null;
     // A drawn area, or an existing stamp that was fitted to one, is a fixed box; anything else is text at the
     // default font size, centred on the pressed point (or on the old stamp's centre).
     const startBox: PageRect | null = area
@@ -1137,7 +1203,7 @@ export function initTablet({
 
     const stored = withTextFit(text, fixed);
     const { canvas } = renderTextToCanvas(stored, fixed ? box : undefined, style);
-    const imageData = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+    const { rect, imageData } = uprightStamp(p.pageIndex, box, canvas);
     if (existing) a.deleteAnnotation(p.pageIndex, existing.id);
     a.createAnnotation(
       p.pageIndex,
@@ -1145,7 +1211,7 @@ export function initTablet({
         type: STAMP,
         id: `opm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`, // randomUUID needs https
         pageIndex: p.pageIndex,
-        rect: { origin: { x: box.x, y: box.y }, size: { width: box.width, height: box.height } },
+        rect,
         contents: stored,
         custom: textStyleCustom(style), // colour / size, kept in the PDF with the text
       },
@@ -1278,26 +1344,30 @@ export function initTablet({
       );
       if (onOriginal) dx = dy = PASTE_NUDGE * ++pasteCount;
     } else {
-      dx = spot.x - (x0 + x1) / 2;
-      dy = spot.y - (y0 + y1) / 2;
+      const at = toAnnotationSpace(pageIndex, spot); // annotations live in the page's own (unrotated) space
+      dx = at.x - (x0 + x1) / 2;
+      dy = at.y - (y0 + y1) / 2;
     }
     // Keep the group on the page when it fits.
     const frame = pageFrame(pageIndex);
     if (frame) {
-      if (x1 - x0 <= frame.width) dx = Math.min(Math.max(dx, -x0), frame.width - x1);
-      if (y1 - y0 <= frame.height) dy = Math.min(Math.max(dy, -y0), frame.height - y1);
+      const { w, h } = unrotatedSize(pageIndex, frame);
+      if (x1 - x0 <= w) dx = Math.min(Math.max(dx, -x0), w - x1);
+      if (y1 - y0 <= h) dy = Math.min(Math.max(dy, -y0), h - y1);
     }
 
     const ids: string[] = [];
     for (const item of clip) {
       const o = item.annotation;
       let ctx: any;
+      let textCanvas: HTMLCanvasElement | null = null;
+      // A text stamp's size as displayed (its picture is redrawn for the page it lands on).
+      const stampSize = isTextStamp(o) ? displayedRect(o.pageIndex, o.rect) : null;
       if (o.type === STAMP) {
         if (isTextStamp(o)) {
           const fit = parseTextDir(o.contents).fit;
-          const box = { x: 0, y: 0, width: o.rect.size.width, height: o.rect.size.height };
-          const { canvas } = renderTextToCanvas(o.contents, fit ? box : undefined, textStyleOf(o));
-          ctx = { imageData: canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height) };
+          const box = { x: 0, y: 0, width: stampSize!.width, height: stampSize!.height };
+          textCanvas = renderTextToCanvas(o.contents, fit ? box : undefined, textStyleOf(o)).canvas;
         } else if (item.image) {
           ctx = { data: item.image.data.slice(0), mimeType: item.image.mimeType }; // a copy: EmbedPDF may transfer it
         } else {
@@ -1307,6 +1377,20 @@ export function initTablet({
       const copy = shifted(o, dx, dy);
       copy.id = `opm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
       copy.pageIndex = pageIndex;
+      if (stampSize && textCanvas) {
+        // Re-seat the text stamp on the target page so it is upright there whatever the page rotation.
+        const c = fromAnnotationSpace(pageIndex, {
+          x: copy.rect.origin.x + copy.rect.size.width / 2,
+          y: copy.rect.origin.y + copy.rect.size.height / 2,
+        });
+        const up = uprightStamp(
+          pageIndex,
+          { x: c.x - stampSize.width / 2, y: c.y - stampSize.height / 2, width: stampSize.width, height: stampSize.height },
+          textCanvas,
+        );
+        copy.rect = up.rect;
+        ctx = { imageData: up.imageData };
+      }
       a.createAnnotation(pageIndex, copy, ctx);
       ids.push(copy.id);
     }
@@ -1345,6 +1429,7 @@ export function initTablet({
       im: p("interaction-manager"),
       docs: p("document-manager"),
       scroll: p("scroll"),
+      rotate: p("rotate"),
     };
     caps = c;
     // Remember the last fit mode (EmbedPDF's own startup reports are ignored while the viewer settles).
