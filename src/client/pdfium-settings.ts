@@ -9,6 +9,7 @@
 //   recovery  what to do at open / launch when a crash left a newer autosave copy behind
 //   openFit   zoom a file opens at: fit-width, fit-page, the last fit mode used, or the zoom last left
 //   mouseGestures  the finger gestures also work with the mouse: Ctrl+double-click toggles fit, Ctrl+press-and-hold stamps text
+//   penCrosshair  show the "+" cursor while a pen hovers over the page with a drawing tool active (default off)
 //   pasteAt   where Ctrl+V puts copied annotations: at the mouse, at their original position, or centred in the view
 //   openIn    desktop: what opening another PDF from Explorer does while the app runs: replace the file in the current window
 //             ("single", default) or open it in a new window ("multi"; the first four windows split the screen, see tiling.rs)
@@ -46,6 +47,8 @@ interface Settings {
   openFit: OpenFit;
   /** Ctrl+double-click / Ctrl+press-and-hold with the mouse do what double-tap / long press do with a finger. */
   mouseGestures: boolean;
+  /** Pen hovering over the page shows the drawing tool's "+" cursor; off hides it (default). */
+  penCrosshair: boolean;
   /** Where pasted annotations land (Ctrl+V): under the mouse, at the position they were copied from, or in the middle of the view. */
   pasteAt: PasteAt;
   /** A PDF opened from Explorer while the app runs: shown in the current window, or in a new one. */
@@ -66,7 +69,7 @@ const OPEN_FITS: OpenFit[] = ["width", "page", "lastFit", "lastDoc"];
 const PASTE_ATS: PasteAt[] = ["mouse", "same", "view"];
 const OPEN_INS: OpenIn[] = ["single", "multi"];
 
-const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", mouseGestures: false, pasteAt: "mouse", openIn: "single", raiseTogether: true, autoUpdate: true, fullscreen: false, previousPdfApp: null });
+const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", mouseGestures: false, penCrosshair: false, pasteAt: "mouse", openIn: "single", raiseTogether: true, autoUpdate: true, fullscreen: false, previousPdfApp: null });
 
 /** Unknown / missing / wrongly typed keys fall back to the defaults (so old `{autosave}` data still loads). */
 function load(): Settings {
@@ -82,6 +85,7 @@ function load(): Settings {
         recovery: RECOVERIES.includes(p.recovery) ? p.recovery : d.recovery,
         openFit: OPEN_FITS.includes(p.openFit) ? p.openFit : d.openFit,
         mouseGestures: typeof p.mouseGestures === "boolean" ? p.mouseGestures : d.mouseGestures,
+        penCrosshair: typeof p.penCrosshair === "boolean" ? p.penCrosshair : d.penCrosshair,
         pasteAt: PASTE_ATS.includes(p.pasteAt) ? p.pasteAt : d.pasteAt,
         openIn: OPEN_INS.includes(p.openIn) ? p.openIn : d.openIn,
         raiseTogether: typeof p.raiseTogether === "boolean" ? p.raiseTogether : d.raiseTogether,
@@ -115,6 +119,9 @@ export const openFitMode = (): OpenFit => settings.openFit;
 
 /** Whether the mouse gets the finger gestures (Ctrl+double-click = fit, Ctrl+press-and-hold = text stamp). */
 export const mouseGesturesEnabled = () => settings.mouseGestures;
+
+/** Whether the pen shows the "+" (crosshair) cursor while hovering with a drawing tool. */
+export const penCrosshairEnabled = () => settings.penCrosshair;
 
 /** Where pasted annotations are placed (see the header comment). */
 export const pasteAtMode = (): PasteAt => settings.pasteAt;
@@ -368,6 +375,7 @@ export function openSettings() {
   select(dialog, "settingsRecovery").value = settings.recovery;
   select(dialog, "settingsOpenFit").value = settings.openFit;
   dialog.querySelector<HTMLInputElement>("#settingsMouseGestures")!.checked = settings.mouseGestures;
+  dialog.querySelector<HTMLInputElement>("#settingsPenCrosshair")!.checked = settings.penCrosshair;
   select(dialog, "settingsPasteAt").value = settings.pasteAt;
   select(dialog, "settingsOpenIn").value = settings.openIn;
   dialog.querySelector<HTMLInputElement>("#settingsRaiseTogether")!.checked = settings.raiseTogether;
@@ -392,6 +400,7 @@ export function initSettings(hooks?: { onAutoUpdateChange?: () => void }) {
   on("#settingsOnPage", (el) => update({ onPage: el.checked }));
   on("#settingsOnClose", (el) => update({ onClose: el.checked }));
   on("#settingsMouseGestures", (el) => update({ mouseGestures: el.checked }));
+  on("#settingsPenCrosshair", (el) => update({ penCrosshair: el.checked }));
   on("#settingsAutoUpdate", (el) => {
     update({ autoUpdate: el.checked });
     hooks?.onAutoUpdateChange?.();

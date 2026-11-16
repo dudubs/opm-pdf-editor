@@ -19,7 +19,7 @@
 // is done here. Pointer events are filtered in the capture phase on the viewer's host element, before
 // they reach the plugin's listeners inside the shadow DOM.
 
-import { mouseGesturesEnabled, pasteAtMode } from "./pdfium-settings";
+import { mouseGesturesEnabled, pasteAtMode, penCrosshairEnabled } from "./pdfium-settings";
 import { shortcutKey } from "./shortcut-key";
 import {
   DEFAULT_TEXT_STYLE,
@@ -154,6 +154,7 @@ export function initTablet({
    */
   const PEN_CLASS = "opm-pen";
   const DRAW_CLASS = "opm-draw";
+  const NO_CROSS_CLASS = "opm-no-cross";
   const STAMP_SEL = "#document-content [data-no-interaction] img, #document-content [data-no-interaction] div:has(> img)";
   function ensurePassStyle() {
     const root = shadow();
@@ -166,6 +167,7 @@ export function initTablet({
         .join(", ");
     style.textContent =
       `:host(.${PEN_CLASS}) #document-content svg * { pointer-events: none !important; }\n` +
+      `:host(.${NO_CROSS_CLASS}) #document-content, :host(.${NO_CROSS_CLASS}) #document-content * { cursor: default !important; }\n` +
       `${stamps(PEN_CLASS)}, ${stamps(DRAW_CLASS)} { pointer-events: none !important; }`;
     root.append(style);
   }
@@ -173,6 +175,13 @@ export function initTablet({
     if (!viewer) return;
     if (on) ensurePassStyle();
     viewer.classList.toggle(PEN_CLASS, on);
+  }
+  /** While a pen is over the page, the drawing tools' "+" cursor is replaced by the normal one (unless the preference is on). */
+  function setPenCursor(penOver: boolean) {
+    if (!viewer) return;
+    const hide = penOver && !penCrosshairEnabled();
+    if (hide) ensurePassStyle();
+    viewer.classList.toggle(NO_CROSS_CLASS, hide);
   }
   const isInkTool = (id: string | null) => id === "ink" || id === "inkHighlighter";
   /** Non-tablet: while an ink tool is active, stamps let the press through to it. */
@@ -826,6 +835,8 @@ export function initTablet({
     if (e.pointerType === "mouse") lastMouse = { x: e.clientX, y: e.clientY };
     if (e.pointerType === "pen") setPenPassThrough(tablet);
     else if (e.pointerType === "mouse") setPenPassThrough(false);
+    if (e.pointerType === "pen") setPenCursor(true);
+    else if (e.pointerType === "mouse") setPenCursor(false);
     if (textArmed && e.type === "pointerdown" && swallowId === null) swallowId = e.pointerId;
     if (swallowId === e.pointerId) {
       e.stopPropagation();
