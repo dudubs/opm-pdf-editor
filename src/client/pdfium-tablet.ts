@@ -1559,6 +1559,29 @@ export function initTablet({
     return Math.hypot(end.x - start.x, end.y - start.y) >= 3 ? { start, end } : null;
   }
 
+  const PRICE_MARGIN = 2; // white kept around a price stamp
+
+  /** What a price stamp should not cover: the words of the page and its annotations (displayed page points). */
+  function priceObstacles(pageIndex: number, objs: any[]): PageRect[] {
+    const id = docId();
+    const out: PageRect[] = [];
+    for (const w of (id && textBoxesIfReady(id, pageIndex)) || []) out.push(amountBox(pageIndex, w));
+    for (const o of objs) if (o.rect && o.type !== LINK) out.push(displayedRect(pageIndex, o.rect));
+    return out;
+  }
+
+  /** How much of `obstacles` the box covers (area, page points squared). */
+  function coveredArea(b: PageRect, obstacles: PageRect[]) {
+    const M = PRICE_MARGIN;
+    let area = 0;
+    for (const o of obstacles) {
+      const w = Math.min(b.x + b.width + M, o.x + o.width) - Math.max(b.x - M, o.x);
+      const h = Math.min(b.y + b.height + M, o.y + o.height) - Math.max(b.y - M, o.y);
+      if (w > 0 && h > 0) area += w * h;
+    }
+    return area;
+  }
+
   /**
    * Where a new price stamp of `width` x `height` goes (displayed page points), so that it covers no word of the page
    * text and no other annotation. Looked for on the amount's own line first (the free gap nearest to the amount, on
@@ -1574,11 +1597,8 @@ export function initTablet({
     frame: { width: number; height: number } | null,
     objs: any[],
   ): PageRect {
-    const id = docId();
-    const obstacles: PageRect[] = [];
-    for (const w of (id && textBoxesIfReady(id, pageIndex)) || []) obstacles.push(amountBox(pageIndex, w));
-    for (const o of objs) if (o.rect && o.type !== LINK) obstacles.push(displayedRect(pageIndex, o.rect));
-    const M = 2; // white kept around the stamp
+    const obstacles = priceObstacles(pageIndex, objs);
+    const M = PRICE_MARGIN;
     const pageW = frame?.width ?? Infinity;
     const pageH = frame?.height ?? Infinity;
 
@@ -1622,7 +1642,7 @@ export function initTablet({
       return best;
     };
 
-    const vgap = Math.max(4, size * 0.4);
+    const vgap = Math.max(10, size * 0.9); // room for an arrow
     const strips: { y: number; beside: boolean; penalty: number }[] = [
       { y: cy - height / 2, beside: true, penalty: 0 },
       { y: mBox.y - vgap - height, beside: false, penalty: height },
@@ -1684,8 +1704,26 @@ export function initTablet({
     const frame = pageFrame(pageIndex);
     let box: PageRect;
     if (current) {
-      const was = displayedRect(pageIndex, current.rect); // stays where the user put it (centred on the same point)
-      box = { x: was.x + was.width / 2 - width / 2, y: was.y + was.height / 2 - height / 2, width, height };
+      // Stays where it is, but grows or shrinks (a new price, or "ליחידה" <-> "לכל הכמות") away from the amount: the
+      // edge facing the amount keeps its place, so the stamp never creeps over the amount or loses its arrow.
+      const was = displayedRect(pageIndex, current.rect);
+      let x = was.x + was.width / 2 - width / 2;
+      if (was.x >= mBox.x + mBox.width) x = was.x; // right of the amount
+      else if (was.x + was.width <= mBox.x) x = was.x + was.width - width; // left of it
+      let y = was.y + was.height / 2 - height / 2;
+      if (was.y >= mBox.y + mBox.height) y = was.y; // below
+      else if (was.y + was.height <= mBox.y) y = was.y + was.height - height; // above
+      box = { x, y, width, height };
+      if (frame) {
+        box.x = Math.max(0, Math.min(frame.width - width, box.x));
+        box.y = Math.max(0, Math.min(frame.height - height, box.y));
+      }
+      // Grown over words it did not cover before, or onto the amount: find it a free place instead.
+      const others = objs.filter((o) => o.id !== current.id);
+      const obstacles = priceObstacles(pageIndex, others);
+      const onAmount = coveredArea(box, [mBox]) > 0;
+      if (onAmount || coveredArea(box, obstacles) > coveredArea(was, obstacles) + 1)
+        box = placePrice(pageIndex, mBox, width, height, style.size, frame, others);
     } else {
       box = placePrice(pageIndex, mBox, width, height, style.size, frame, objs);
     }
