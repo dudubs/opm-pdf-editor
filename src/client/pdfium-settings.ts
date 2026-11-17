@@ -8,6 +8,8 @@
 //   target    where autosave writes: the OS temp folder, a `<name>.pdf.bak` beside the file, or the file itself
 //   recovery  what to do at open / launch when a crash left a newer autosave copy behind
 //   openFit   zoom a file opens at: fit-width, fit-page, the last fit mode used, or the zoom last left
+//   linkFit   tablet mode: the view an internal (page to page) link jump lands in: the linked page fitted whole and
+//             centred (default), fitted to the width from its top, or normal (keep the current zoom)
 //   mouseGestures  the finger gestures also work with the mouse: Ctrl+double-click toggles fit, Ctrl+press-and-hold stamps text
 //   penCrosshair  show the "+" cursor while a pen hovers over the page with a drawing tool active (default off)
 //   pasteAt   where Ctrl+V puts copied annotations: at the mouse, at their original position, or centred in the view
@@ -35,6 +37,7 @@ const KEY = "opmSettings";
 export type AutosaveTarget = "temp" | "sidecar" | "direct";
 export type RecoveryMode = "auto" | "ask" | "off";
 export type OpenFit = "width" | "page" | "lastFit" | "lastDoc";
+export type LinkFit = "page" | "width" | "normal";
 export type PasteAt = "mouse" | "same" | "view";
 export type OpenIn = "single" | "multi";
 
@@ -45,6 +48,8 @@ interface Settings {
   target: AutosaveTarget;
   recovery: RecoveryMode;
   openFit: OpenFit;
+  /** Tablet mode: zoom after following a page-to-page link (normal = leave the zoom as it is). */
+  linkFit: LinkFit;
   /** Ctrl+double-click / Ctrl+press-and-hold with the mouse do what double-tap / long press do with a finger. */
   mouseGestures: boolean;
   /** Pen hovering over the page shows the drawing tool's "+" cursor; off hides it (default). */
@@ -66,10 +71,11 @@ interface Settings {
 const TARGETS: AutosaveTarget[] = ["temp", "sidecar", "direct"];
 const RECOVERIES: RecoveryMode[] = ["auto", "ask", "off"];
 const OPEN_FITS: OpenFit[] = ["width", "page", "lastFit", "lastDoc"];
+const LINK_FITS: LinkFit[] = ["page", "width", "normal"];
 const PASTE_ATS: PasteAt[] = ["mouse", "same", "view"];
 const OPEN_INS: OpenIn[] = ["single", "multi"];
 
-const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", mouseGestures: false, penCrosshair: false, pasteAt: "mouse", openIn: "single", raiseTogether: true, autoUpdate: true, fullscreen: false, previousPdfApp: null });
+const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", linkFit: "page", mouseGestures: false, penCrosshair: false, pasteAt: "mouse", openIn: "single", raiseTogether: true, autoUpdate: true, fullscreen: false, previousPdfApp: null });
 
 /** Unknown / missing / wrongly typed keys fall back to the defaults (so old `{autosave}` data still loads). */
 function load(): Settings {
@@ -84,6 +90,7 @@ function load(): Settings {
         target: TARGETS.includes(p.target) ? p.target : d.target,
         recovery: RECOVERIES.includes(p.recovery) ? p.recovery : d.recovery,
         openFit: OPEN_FITS.includes(p.openFit) ? p.openFit : d.openFit,
+        linkFit: LINK_FITS.includes(p.linkFit) ? p.linkFit : d.linkFit,
         mouseGestures: typeof p.mouseGestures === "boolean" ? p.mouseGestures : d.mouseGestures,
         penCrosshair: typeof p.penCrosshair === "boolean" ? p.penCrosshair : d.penCrosshair,
         pasteAt: PASTE_ATS.includes(p.pasteAt) ? p.pasteAt : d.pasteAt,
@@ -116,6 +123,9 @@ export const recoveryMode = (): RecoveryMode => (settings.autosave ? settings.re
 
 /** Which zoom a document opens at (see the header comment). */
 export const openFitMode = (): OpenFit => settings.openFit;
+
+/** How a page-to-page link jump is shown in tablet mode (see the header comment). */
+export const linkFitMode = (): LinkFit => settings.linkFit;
 
 /** Whether the mouse gets the finger gestures (Ctrl+double-click = fit, Ctrl+press-and-hold = text stamp). */
 export const mouseGesturesEnabled = () => settings.mouseGestures;
@@ -374,6 +384,7 @@ export function openSettings() {
   select(dialog, "settingsTarget").value = settings.target;
   select(dialog, "settingsRecovery").value = settings.recovery;
   select(dialog, "settingsOpenFit").value = settings.openFit;
+  select(dialog, "settingsLinkFit").value = settings.linkFit;
   dialog.querySelector<HTMLInputElement>("#settingsMouseGestures")!.checked = settings.mouseGestures;
   dialog.querySelector<HTMLInputElement>("#settingsPenCrosshair")!.checked = settings.penCrosshair;
   select(dialog, "settingsPasteAt").value = settings.pasteAt;
@@ -414,6 +425,7 @@ export function initSettings(hooks?: { onAutoUpdateChange?: () => void }) {
   onSelect("settingsTarget", (value) => update({ target: value as AutosaveTarget }));
   onSelect("settingsRecovery", (value) => update({ recovery: value as RecoveryMode }));
   onSelect("settingsOpenFit", (value) => update({ openFit: value as OpenFit }));
+  onSelect("settingsLinkFit", (value) => update({ linkFit: value as LinkFit }));
   onSelect("settingsPasteAt", (value) => update({ pasteAt: value as PasteAt }));
   onSelect("settingsOpenIn", (value) => {
     update({ openIn: value as OpenIn });

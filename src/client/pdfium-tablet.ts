@@ -19,7 +19,7 @@
 // is done here. Pointer events are filtered in the capture phase on the viewer's host element, before
 // they reach the plugin's listeners inside the shadow DOM.
 
-import { mouseGesturesEnabled, pasteAtMode, penCrosshairEnabled } from "./pdfium-settings";
+import { linkFitMode, mouseGesturesEnabled, pasteAtMode, penCrosshairEnabled } from "./pdfium-settings";
 import { shortcutKey } from "./shortcut-key";
 import {
   DEFAULT_TEXT_STYLE,
@@ -51,6 +51,7 @@ const DOUBLE_TAP_MAX_DIST = 60; // px
 const LONG_PRESS_MS = 500; // finger held still this long -> text stamp
 const AREA_START_MOVE_PX = 10; // after the hold, moving this far starts the text box rectangle
 const AREA_MIN_PX = 40; // a drawn box smaller than this (on screen, both ways) counts as no box
+const LINK_SLOP_PX = 14; // a finger tap this close (on screen) to a link still follows it
 const MIN_BOX = 12; // page units, smallest box when resizing
 const EMPTY_TEXT_BOX = { width: 60, height: 28 }; // page units, preview box before anything is typed
 
@@ -76,6 +77,7 @@ interface Caps {
   docs: any;
   scroll: any;
   rotate?: any;
+  viewport?: any;
 }
 
 export interface TabletController {
@@ -602,30 +604,65 @@ export function initTablet({
     const id = docId();
     if (!caps || !id) return;
     const pageIndex = pointToPage(clientX, clientY)?.pageIndex ?? caps.scroll.forDocument(id).getCurrentPage?.() - 1;
-    const z = caps.zoom.forDocument(id);
-    const sc = caps.scroll.forDocument(id);
-    const toPage = () => {
-      if (typeof pageIndex === "number" && pageIndex >= 0) {
-        sc.scrollToPage({ pageNumber: pageIndex + 1, behavior: "instant", alignX: 0, alignY: 0 });
-      }
-    };
-    // The zoom changes the layout asynchronously: scroll once it has settled (and again if it moves).
-    let settle: ReturnType<typeof setTimeout> | null = null;
-    const off = sc.onLayoutChange?.(() => {
-      if (settle) clearTimeout(settle);
-      settle = setTimeout(toPage, 60);
-    });
     // In a fit mode: switch to the other one. Zoomed by hand (pinch): go back to the last fit.
-    const level = z.getState().zoomLevel;
+    const level = caps.zoom.forDocument(id).getState().zoomLevel;
     const next: FitMode = level === "fit-page" ? "fit-width" : level === "fit-width" ? "fit-page" : lastFit;
+    zoomToPage(next, pageIndex);
+  }
+
+  /**
+   * Switches to a fit mode and shows the top-left of the given page, in one step.
+   * EmbedPDF's zoom is synchronous (scale + its own scroll request), and scrollToPage computes the position
+   * from the new scale; both scroll requests are applied on the next animation frame, in order, so ours
+   * wins and the new zoom and the new page appear together (no visible "fit here, then jump").
+   */
+  function zoomToPage(next: FitMode, pageIndex: number) {
+    const id = docId();
+    if (!caps || !id) return;
     lastFit = next;
     saveLastFit(next);
-    z.requestZoom(next);
-    setTimeout(() => {
-      if (typeof off === "function") off();
-      if (settle) clearTimeout(settle);
-      toPage();
-    }, 600);
+    caps.zoom.forDocument(id).requestZoom(next);
+    if (typeof pageIndex === "number" && pageIndex >= 0) {
+      caps.scroll.forDocument(id).scrollToPage({ pageNumber: pageIndex + 1, behavior: "instant", alignX: 0, alignY: 0 });
+    }
+  }
+
+  /**
+   * After a page-to-page link: zoom so that the *target* page fits (EmbedPDF's own fit-page / fit-width
+   * size for the tallest / widest page of the file, which leaves a short page small with its neighbours
+   * showing), then show it, in one step like zoomToPage. "page": the whole page, centred; "width": its
+   * width, from its top edge. The zoom is a plain number, so the double-tap fit toggle still works after.
+   */
+  function fitTargetPage(mode: "page" | "width", pageIndex: number) {
+    const id = docId();
+    if (!caps || !id) return;
+    const sc = caps.scroll.forDocument(id);
+    const page = (sc.getSpreadPagesWithRotatedSize?.() as any[] | undefined)?.flat().find((p) => p.index === pageIndex);
+    const metrics = caps.viewport?.forDocument(id).getMetrics?.();
+    const gap: number = caps.viewport?.getViewportGap?.() ?? 0;
+    const availW = (metrics?.clientWidth ?? 0) - 2 * gap;
+    const availH = (metrics?.clientHeight ?? 0) - 2 * gap;
+    if (!page || availW <= 0 || availH <= 0) {
+      zoomToPage(mode === "width" ? "fit-width" : "fit-page", pageIndex); // layout not known: the file-wide fit
+      return;
+    }
+    const { width: w, height: h } = page.rotatedSize;
+    const zoom = Math.floor((mode === "width" ? availW / w : Math.min(availW / w, availH / h)) * 1000) / 1000;
+    lastFit = mode === "width" ? "fit-width" : "fit-page";
+    saveLastFit(lastFit);
+    caps.zoom.forDocument(id).requestZoom(zoom);
+    if (mode === "width") {
+      sc.scrollToPage({ pageNumber: pageIndex + 1, behavior: "instant", alignX: 0, alignY: 0 });
+    } else {
+      // The page centre (the same point whatever the rotation) in the middle of the view.
+      sc.scrollToPage({
+        pageNumber: pageIndex + 1,
+        behavior: "instant",
+        pageCoordinates: { x: page.size.width / 2, y: page.size.height / 2 },
+        alignX: 50,
+        alignY: 50,
+      });
+    }
   }
 
   /**
@@ -636,19 +673,33 @@ export function initTablet({
     const a = annScope();
     const p = pointToPage(clientX, clientY);
     if (!a || !p) return false;
-    const link = (a.getAnnotations({ pageIndex: p.pageIndex }) as any[])
-      .map((t) => t.object)
-      .find(
-        (o) =>
-          o.type === LINK &&
-          o.target &&
-          p.x >= o.rect.origin.x &&
-          p.x <= o.rect.origin.x + o.rect.size.width &&
-          p.y >= o.rect.origin.y &&
-          p.y <= o.rect.origin.y + o.rect.size.height,
-      );
+    // A fingertip is far bigger than a small text link (a part number in a table is ~8 pt high), so the
+    // tap counts within LINK_SLOP_PX of the link; the nearest link wins (0 away = right on it).
+    const slop = LINK_SLOP_PX / (p.zoom || 1);
+    let link: any = null;
+    let best = Infinity;
+    for (const t of a.getAnnotations({ pageIndex: p.pageIndex }) as any[]) {
+      const o = t.object;
+      if (o.type !== LINK || !o.target) continue;
+      const dx = Math.max(o.rect.origin.x - p.x, 0, p.x - (o.rect.origin.x + o.rect.size.width));
+      const dy = Math.max(o.rect.origin.y - p.y, 0, p.y - (o.rect.origin.y + o.rect.size.height));
+      const d = Math.hypot(dx, dy);
+      if (d <= slop && d < best) {
+        best = d;
+        link = o;
+      }
+    }
     if (!link) return false;
-    a.navigateTarget(link.target);
+    // An internal link (page to page) lands in the "Jump to a page from a link" view; a web link or the
+    // "normal" setting just does EmbedPDF's own navigation (keeps the current zoom).
+    const t = link.target;
+    const dest = t.type === "destination" ? t.destination : t.action?.destination;
+    const fit = linkFitMode();
+    if (dest && typeof dest.pageIndex === "number" && fit !== "normal") {
+      fitTargetPage(fit, dest.pageIndex);
+    } else {
+      a.navigateTarget(t);
+    }
     return true;
   }
 
@@ -1441,6 +1492,7 @@ export function initTablet({
       docs: p("document-manager"),
       scroll: p("scroll"),
       rotate: p("rotate"),
+      viewport: p("viewport"),
     };
     caps = c;
     // Remember the last fit mode (EmbedPDF's own startup reports are ignored while the viewer settles).
