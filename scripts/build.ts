@@ -5,7 +5,8 @@ const root = join(import.meta.dir, "..");
 // The desktop (Tauri) build has its own folder so a running dev watcher (which rebuilds dist/public)
 // can never mix pdf.js files into the product, and building one never wipes the other.
 const desktop = process.argv.includes("--desktop");
-const out = join(root, "dist", desktop ? "desktop" : "public");
+// OUT_DIR: build somewhere else (e.g. a branch build served by a second test server, leaving dist/public alone).
+const out = process.env.OUT_DIR ?? join(root, "dist", desktop ? "desktop" : "public");
 const pdfjs = join(root, "node_modules", "pdfjs-dist");
 
 // `--client`: dev rebuild of only the app code (no wipe, no pdf.js asset copy, no minify).

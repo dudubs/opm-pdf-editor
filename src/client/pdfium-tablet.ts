@@ -19,11 +19,25 @@
 // is done here. Pointer events are filtered in the capture phase on the viewer's host element, before
 // they reach the plugin's listeners inside the shadow DOM.
 
-import { linkFitMode, mouseGesturesEnabled, pasteAtMode, penCrosshairEnabled } from "./pdfium-settings";
+import { linkFitMode, mouseGesturesEnabled, pasteAtMode, penCrosshairEnabled, pricePerAmountEnabled } from "./pdfium-settings";
+import {
+  amountsIfReady,
+  ARROW_KEY,
+  clearAmounts,
+  loadAmounts,
+  priceDataOf,
+  PRICE_KEY,
+  priceText,
+  promptPrice,
+  type Amount,
+  type AmountRect,
+  type PriceData,
+} from "./pricePerAmount";
 import { shortcutKey } from "./shortcut-key";
 import {
   DEFAULT_TEXT_STYLE,
   loadTextStyle,
+  normalizeTextStyle,
   parseTextDir,
   promptTextEx,
   renderTextToCanvas,
@@ -41,6 +55,7 @@ const BARREL_BUTTONS = 2 | 32; // barrel button, pen eraser end
 const INK = 15; // PdfAnnotationSubtype.INK
 const STAMP = 13; // PdfAnnotationSubtype.STAMP
 const LINK = 2; // PdfAnnotationSubtype.LINK
+const LINE = 4; // PdfAnnotationSubtype.LINE
 const ERASER_MODE = "opm-eraser";
 const ERASER_RADIUS_PX = 14; // on screen, so it feels the same at any zoom
 
@@ -61,6 +76,33 @@ interface PageRect {
   width: number;
   height: number;
 }
+
+/**
+ * price_per_amount debug trace: shows why a tap did or did not open the form. Browser console ("[price]")
+ * when the setting is on; on the web build always also posted to the server's debug log
+ * (`/api/debug-log` -> DATA_DIR/debug-events.log) so it can be read on the dev machine. WIP, remove later.
+ */
+const plogSession = Math.random().toString(36).slice(2, 7);
+let plogQueue: string[] = [];
+const plog = (...args: unknown[]) => {
+  const msg = args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ");
+  if (pricePerAmountEnabled()) console.log("[price]", msg);
+  if ("__TAURI_INTERNALS__" in window) return;
+  plogQueue.push(JSON.stringify({ price: plogSession, at: new Date().toISOString().slice(11, 23), msg }));
+  if (plogQueue.length === 1) {
+    setTimeout(() => {
+      const body = plogQueue.join("\n");
+      plogQueue = [];
+      fetch("/api/debug-log", { method: "POST", headers: { "Content-Type": "text/plain" }, body, keepalive: true }).catch(
+        () => {},
+      );
+    }, 300);
+  }
+};
+plog(
+  `page loaded: setting=${pricePerAmountEnabled()} coarsePointer=${matchMedia("(pointer: coarse)").matches} ` +
+    `touchPoints=${navigator.maxTouchPoints} ua=${navigator.userAgent}`,
+);
 
 function loadTabletMode(): boolean {
   try {
@@ -87,6 +129,8 @@ export interface TabletController {
   toggleTablet(): void;
   isTextArmed(): boolean;
   toggleText(): void;
+  /** price_per_amount: (re)reads the amounts of the open document's pages; call after the preference is switched. */
+  warmPrices(): void;
 }
 
 export function initTablet({
@@ -799,8 +843,14 @@ export function initTablet({
       const isTap =
         e.timeStamp - down.t < TAP_MAX_MS && Math.hypot(e.clientX - down.x, e.clientY - down.y) < TAP_MAX_MOVE;
       if (!isTap) {
+        plog(
+          `touch up is not a tap: ${Math.round(e.timeStamp - down.t)}ms (max ${TAP_MAX_MS}), moved ${Math.round(Math.hypot(e.clientX - down.x, e.clientY - down.y))}px (max ${TAP_MAX_MOVE})`,
+        );
         lastTap = null;
       } else if (openLinkAt(e.clientX, e.clientY)) {
+        plog("tap went to a PDF link annotation under the finger (links win over amounts)");
+        lastTap = null;
+      } else if (priceTapAt(e.clientX, e.clientY)) {
         lastTap = null;
       } else if (down.double) {
         lastTap = null;
@@ -882,7 +932,13 @@ export function initTablet({
 
   function onPointer(e: PointerEvent) {
     if (!inContent(e)) return;
-    if (e.type === "pointerdown") lastDownType = e.pointerType;
+    if (e.type === "pointerdown") {
+      lastDownType = e.pointerType;
+      plog(
+        `pointerdown type=${e.pointerType} tablet=${tablet} textArmed=${textArmed}` +
+          (e.pointerType === "touch" ? "" : " (only a finger touch opens the price form)"),
+      );
+    }
     if (e.pointerType === "mouse") lastMouse = { x: e.clientX, y: e.clientY };
     if (e.pointerType === "pen") setPenPassThrough(tablet);
     else if (e.pointerType === "mouse") setPenPassThrough(false);
@@ -938,7 +994,10 @@ export function initTablet({
       if (!inContent(e)) return;
       const a = annScope();
       const p = pointToPage(e.clientX, e.clientY);
-      if (a && p && stampAt(a, p)) {
+      const hit = a && p ? stampAt(a, p) : null;
+      if (a && p && hit && priceDataOf(hit)) {
+        void editPrice(p.pageIndex, priceDataOf(hit)!.amount, hit);
+      } else if (a && p && hit) {
         void openTextStamp(e.clientX, e.clientY, { onlyExisting: true });
       } else if (e.ctrlKey && mouseGesturesOn() && !isAnnotationTarget(e) && e.timeStamp - mouseHoldDone > 700) {
         toggleFit(e.clientX, e.clientY);
@@ -1282,6 +1341,271 @@ export function initTablet({
     applyTool();
   }
 
+
+  // ---------- price per amount ----------
+  // A finger tap on an amount in the page text ("x12") opens the price form. The price is a text stamp placed on the
+  // same line as the amount, on the side away from the nearer page edge, with a small arrow from the stamp to the amount. Both carry marks in their `custom` data
+  // (PRICE_KEY on the stamp: mode, price and the amount it belongs to; ARROW_KEY on the arrow: the stamp's id), so
+  // tapping the amount again, or the stamp, re-edits the price; a re-edit redraws both, keeping the stamp where it is.
+  let engine: any = null;
+  const PRICE_COLOR = "#dc2626";
+  const PRICE_TAP_SLOP_PX = 12; // on screen: a finger is fatter than a word
+  const ARROW_WIDTH = 1.5; // page units
+  const TIP_GAP = 3; // the arrow stops this far from the amount's text
+  const newAnnotationId = () => `opm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`; // randomUUID needs https
+
+  /** Reads the amounts of every page of the open document, one page after the other, in the background. */
+  function warmPrices() {
+    const id = docId();
+    const doc = caps?.docs.getActiveDocument?.();
+    if (!pricePerAmountEnabled() || !engine || !id || !doc?.pages) {
+      plog(`not reading amounts: setting=${pricePerAmountEnabled()} engine=${!!engine} docId=${id} pages=${!!doc?.pages}`);
+      return;
+    }
+    plog(`reading the amounts of ${doc.pages.length} pages of ${id}`);
+    const v = viewer;
+    void (async () => {
+      for (let i = 0; i < doc.pages.length && viewer === v && pricePerAmountEnabled(); i++) {
+        try {
+          const found = await loadAmounts(engine, doc, id, i);
+          if (found.length) plog(`page ${i + 1}: ${found.length} amounts:`, found.map((m) => m.text).join(" "));
+        } catch (err) {
+          plog(`page ${i + 1}: could not read the text`, err); // that page just has no tappable amounts
+        }
+      }
+      plog(`read the amounts of ${doc.pages.length} pages`);
+    })();
+  }
+
+  const amountBox = (pageIndex: number, r: AmountRect): PageRect =>
+    displayedRect(pageIndex, { origin: { x: r.x, y: r.y }, size: { width: r.width, height: r.height } });
+
+  const sameAmount = (a: { text: string; rect: AmountRect }, b: { text: string; rect: AmountRect }) =>
+    a.text === b.text && Math.abs(a.rect.x - b.rect.x) < 2 && Math.abs(a.rect.y - b.rect.y) < 2;
+
+  /** Finger tap at a client point: on a price stamp or an amount it opens the form and returns true. */
+  function priceTapAt(clientX: number, clientY: number): boolean {
+    if (!tablet || !pricePerAmountEnabled()) {
+      plog(`tap ignored: tablet=${tablet} setting=${pricePerAmountEnabled()}`);
+      return false;
+    }
+    const a = annScope();
+    const id = docId();
+    const p = pointToPage(clientX, clientY);
+    if (!a || !id || !p) {
+      plog(`tap ignored: annotations=${!!a} docId=${id} pointOnPage=${!!p}`);
+      return false;
+    }
+    const slop = PRICE_TAP_SLOP_PX / p.zoom;
+    const hit = (r: PageRect) =>
+      p.x >= r.x - slop && p.x <= r.x + r.width + slop && p.y >= r.y - slop && p.y <= r.y + r.height + slop;
+    const objs: any[] = (a.getAnnotations({ pageIndex: p.pageIndex }) as any[]).map((t) => t.object);
+    const priced = (o: any) => o.type === STAMP && priceDataOf(o);
+    const stamp = objs.find((o) => priced(o) && hit(displayedRect(p.pageIndex, o.rect)));
+    if (stamp) {
+      plog(`tap on price stamp ${stamp.id}`);
+      void editPrice(p.pageIndex, priceDataOf(stamp)!.amount, stamp);
+      return true;
+    }
+    const amounts = amountsIfReady(id, p.pageIndex);
+    plog(
+      `tap at page ${p.pageIndex + 1} (${p.x.toFixed(1)}, ${p.y.toFixed(1)}) zoom ${p.zoom.toFixed(2)} rotation ${pageRotation(p.pageIndex)}: ` +
+        (amounts ? `${amounts.length} amounts known on this page` : "amounts of this page not read yet"),
+    );
+    if (!amounts) {
+      // Not read yet: read it now so the next tap works.
+      const doc = caps?.docs.getActiveDocument?.();
+      if (engine && doc) loadAmounts(engine, doc, id, p.pageIndex).catch(() => {});
+      return false;
+    }
+    let best: Amount | null = null;
+    let bestDist = Infinity;
+    for (const m of amounts) {
+      const r = amountBox(p.pageIndex, m.rect);
+      if (!hit(r)) continue;
+      const d = Math.hypot(p.x - (r.x + r.width / 2), p.y - (r.y + r.height / 2));
+      if (d < bestDist) {
+        best = m;
+        bestDist = d;
+      }
+    }
+    if (!best) {
+      const near = amounts
+        .map((m) => {
+          const r = amountBox(p.pageIndex, m.rect);
+          return { t: m.text, d: Math.round(Math.hypot(p.x - (r.x + r.width / 2), p.y - (r.y + r.height / 2))), r };
+        })
+        .sort((x, y) => x.d - y.d)
+        .slice(0, 3);
+      plog("no amount under the finger; nearest (page units away):", JSON.stringify(near));
+      return false;
+    }
+    const found = best;
+    plog(`tap hit amount ${found.text}`);
+    const existing = objs.find((o) => {
+      const d = o.type === STAMP ? priceDataOf(o) : null;
+      return !!d && sameAmount(d.amount, found);
+    });
+    void editPrice(p.pageIndex, found, existing, found.fontSize);
+    return true;
+  }
+
+  /** The arrows that belong to a price stamp. */
+  const arrowsOf = (objs: any[], stamp: any): any[] => {
+    const arrowId = priceDataOf(stamp)?.arrowId;
+    return objs.filter((o) => o.type === LINE && (o.id === arrowId || o.custom?.[ARROW_KEY] === stamp.id));
+  };
+
+  /** Arrow from the stamp to the amount (displayed page points), or null when they overlap too much for one. */
+  function arrowEnds(s: PageRect, m: PageRect) {
+    const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+    const mcx = m.x + m.width / 2;
+    const scy = s.y + s.height / 2;
+    let start: { x: number; y: number };
+    let end: { x: number; y: number };
+    if (s.y + s.height <= m.y) {
+      start = { x: clamp(mcx, s.x, s.x + s.width), y: s.y + s.height };
+      end = { x: clamp(start.x, m.x, m.x + m.width), y: m.y - TIP_GAP };
+    } else if (s.y >= m.y + m.height) {
+      start = { x: clamp(mcx, s.x, s.x + s.width), y: s.y };
+      end = { x: clamp(start.x, m.x, m.x + m.width), y: m.y + m.height + TIP_GAP };
+    } else if (s.x + s.width / 2 < mcx) {
+      start = { x: s.x + s.width, y: scy };
+      end = { x: m.x - TIP_GAP, y: clamp(scy, m.y, m.y + m.height) };
+    } else {
+      start = { x: s.x, y: scy };
+      end = { x: m.x + m.width + TIP_GAP, y: clamp(scy, m.y, m.y + m.height) };
+    }
+    // PDFium writes the arrowhead's rotation matrix in %g form: an exactly vertical or horizontal arrow gives numbers
+    // like -4.37e-08, which are not valid PDF syntax, so the head vanishes once the file is saved and reopened.
+    // A slight slant (half a point) keeps every matrix entry either 0 or well above 1e-4.
+    if (Math.abs(end.x - start.x) < 0.5) start.x = end.x - 0.5;
+    if (Math.abs(end.y - start.y) < 0.5) start.y = end.y - 0.5;
+    return Math.hypot(end.x - start.x, end.y - start.y) >= 3 ? { start, end } : null;
+  }
+
+  /** Opens the price form for an amount and applies the answer (new price, change, or delete). */
+  async function editPrice(
+    pageIndex: number,
+    amount: { text: string; rect: AmountRect },
+    existing?: any,
+    fontSize?: number,
+  ) {
+    const a = annScope();
+    if (!a) return;
+    const old: PriceData | null = existing ? priceDataOf(existing) : null;
+    const r = await promptPrice({ amount: amount.text, mode: old?.mode, price: old?.price, canDelete: !!existing });
+    if (!r) return;
+    // The page may have changed while the form was open: look at the stamp again.
+    const objs: any[] = (a.getAnnotations({ pageIndex }) as any[]).map((t) => t.object);
+    const current = existing ? objs.find((o) => o.id === existing.id) : null;
+    const gone = existing && !current;
+    if (current) for (const arrow of arrowsOf(objs, current)) a.deleteAnnotation(pageIndex, arrow.id);
+    if (r === "delete") {
+      if (current) a.deleteAnnotation(pageIndex, current.id);
+      return;
+    }
+    if (current && old && old.mode === r.mode && old.price === r.price) {
+      // Nothing changed: put the arrow back (it was removed above) and leave the stamp alone.
+      const box = displayedRect(pageIndex, current.rect);
+      const ends = arrowEnds(box, amountBox(pageIndex, amount.rect));
+      if (ends) createPriceArrow(a, pageIndex, current.id, ends, old);
+      return;
+    }
+    if (gone) return;
+
+    const style = normalizeTextStyle(
+      current ? textStyleOf(current) : { color: PRICE_COLOR, size: fontSize ?? 12 }, // the amount's own size
+    );
+    const stored = priceText(r.mode, r.price);
+    const { canvas, width, height } = renderTextToCanvas(stored, undefined, style);
+    const mBox = amountBox(pageIndex, amount.rect);
+    const frame = pageFrame(pageIndex);
+    let box: PageRect;
+    if (current) {
+      const was = displayedRect(pageIndex, current.rect); // stays where the user put it (centred on the same point)
+      box = { x: was.x + was.width / 2 - width / 2, y: was.y + was.height / 2 - height / 2, width, height };
+    } else {
+      // On the same line as the amount, on the side with more room: an amount in the left half of the page gets its
+      // price on its right, one in the right half on its left (so the stamp stays on the page, away from the edge).
+      // No room on that side: the other one.
+      const gap = Math.max(12, style.size * 1.2); // room for the arrow
+      const cy = mBox.y + mBox.height / 2;
+      const at = (dir: 1 | -1): PageRect => ({
+        x: dir > 0 ? mBox.x + mBox.width + gap : mBox.x - gap - width,
+        y: cy - height / 2,
+        width,
+        height,
+      });
+      const fits = (b: PageRect) => !frame || (b.x >= 0 && b.x + b.width <= frame.width);
+      const pref: 1 | -1 = frame && mBox.x + mBox.width / 2 > frame.width / 2 ? -1 : 1;
+      box = at(pref);
+      if (!fits(box) && fits(at(-pref as 1 | -1))) box = at(-pref as 1 | -1);
+      if (frame) {
+        box.x = Math.max(0, Math.min(frame.width - width, box.x));
+        box.y = Math.max(0, Math.min(frame.height - height, box.y));
+      }
+    }
+    const { rect, imageData } = uprightStamp(pageIndex, box, canvas);
+    if (current) a.deleteAnnotation(pageIndex, current.id);
+    const stampId = newAnnotationId();
+    const arrowId = newAnnotationId();
+    const data: PriceData = { mode: r.mode, price: r.price, amount: { text: amount.text, rect: amount.rect }, arrowId };
+    a.createAnnotation(
+      pageIndex,
+      {
+        type: STAMP,
+        id: stampId,
+        pageIndex,
+        rect,
+        contents: stored,
+        custom: { [PRICE_KEY]: data, ...textStyleCustom(style) }, // createAnnotation keeps `custom` as given
+      },
+      { imageData },
+    );
+    const ends = arrowEnds(box, mBox);
+    if (ends) createPriceArrow(a, pageIndex, stampId, ends, data);
+    applyTool();
+  }
+
+  /** The arrow of a price stamp: from `ends.start` (stamp) to `ends.end` (amount), in displayed page points. */
+  function createPriceArrow(
+    a: any,
+    pageIndex: number,
+    stampId: string,
+    ends: { start: { x: number; y: number }; end: { x: number; y: number } },
+    data: PriceData,
+  ) {
+    const start = toAnnotationSpace(pageIndex, ends.start);
+    const end = toAnnotationSpace(pageIndex, ends.end);
+    const pad = ARROW_WIDTH + 6; // stroke and arrowhead
+    const x0 = Math.min(start.x, end.x) - pad;
+    const y0 = Math.min(start.y, end.y) - pad;
+    // The stamp remembers its arrow by id; keep that in step when the arrow is redrawn.
+    const arrowId = data.arrowId || newAnnotationId();
+    a.createAnnotation(pageIndex, {
+      type: LINE,
+      id: arrowId,
+      pageIndex,
+      rect: {
+        origin: { x: x0, y: y0 },
+        size: { width: Math.abs(start.x - end.x) + pad * 2, height: Math.abs(start.y - end.y) + pad * 2 },
+      },
+      linePoints: { start, end },
+      lineEndings: { start: 0, end: 4 }, // none, open arrow
+      strokeColor: PRICE_COLOR,
+      strokeWidth: ARROW_WIDTH,
+      strokeStyle: 1, // solid
+      strokeDashArray: [],
+      color: "transparent",
+      opacity: 1,
+      intent: "LineArrow",
+      flags: ["print"],
+      created: new Date(),
+      custom: { [ARROW_KEY]: stampId },
+    });
+  }
+
   // ---------- copy / cut / paste ----------
   // Annotations are copied as plain data. Text stamps are redrawn from their source text on every paste;
   // image stamps carry the appearance EmbedPDF exports for them (a PDF form XObject).
@@ -1484,6 +1808,11 @@ export function initTablet({
     if (!v) return;
     const reg = await v.registry;
     if (viewer !== v) return;
+    try {
+      engine = reg.getEngine();
+    } catch {
+      engine = null;
+    }
     const p = (id: string) => reg.getPlugin(id)?.provides?.();
     const c: Caps = {
       ann: p("annotation"),
@@ -1527,6 +1856,7 @@ export function initTablet({
       if (tablet && !erasing && e.activeMode === "panMode" && performance.now() < settleUntil) applyTool();
     });
     const onDoc = () => {
+      warmPrices();
       settleUntil = performance.now() + 4000;
       try {
         registerEraser();
@@ -1536,7 +1866,10 @@ export function initTablet({
         // new document; the document-opened event / the polling below call this again once it exists.
       }
     };
-    c.docs.onDocumentOpened?.(onDoc);
+    c.docs.onDocumentOpened?.(() => {
+      clearAmounts();
+      onDoc();
+    });
     c.docs.onActiveDocumentChanged?.(onDoc);
     // The document may already be open, or finish loading after the events above.
     for (let i = 0; i < 60 && viewer === v; i++) {
@@ -1555,5 +1888,6 @@ export function initTablet({
     toggleTablet: () => setTablet(!tablet),
     isTextArmed: () => textArmed,
     toggleText: () => setTextArmed(!textArmed),
+    warmPrices: () => (pricePerAmountEnabled() ? warmPrices() : clearAmounts()),
   };
 }

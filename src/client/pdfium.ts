@@ -553,6 +553,8 @@ initSettings({
     emptyBar.update();
     autoCheckForUpdate();
   },
+  // price_per_amount: turning it on reads the amounts of the open pages at once.
+  onPricePerAmountChange: () => tablet.warmPrices(),
 });
 window.addEventListener("beforeunload", (e) => {
   if (dirty) e.preventDefault();
