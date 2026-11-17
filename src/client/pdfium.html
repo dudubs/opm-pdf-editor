@@ -45,13 +45,13 @@
       html.tablet #empty button, html.tablet #empty select { min-height: 40px; }
       /* Dialog colors: the same palette as EmbedPDF's toolbar (its "system" theme), so app dialogs match the bar
          in light and dark mode. (`Canvas` would stay white: the page itself does not opt in to a color scheme.) */
-      #textStampDialog, #settingsDialog {
+      #textStampDialog, #settingsDialog, #priceDialog {
         color-scheme: light; --surface: #fff; --surface-alt: #f1f3f5; --input: #fff; --text: #111827; --muted: #6b7280;
         --border: #d1d5db; --hover: #f3f4f6; --active: #e5e7eb; --accent: #3b82f6; --accent-hover: #2563eb;
         --on-accent: #fff; --ring: #bfdbfe; --danger: #ef4444; --overlay: rgba(0, 0, 0, 0.5);
       }
       @media (prefers-color-scheme: dark) {
-        #textStampDialog, #settingsDialog {
+        #textStampDialog, #settingsDialog, #priceDialog {
           color-scheme: dark; --surface: #1f2937; --surface-alt: #374151; --input: #374151; --text: #f9fafb; --muted: #9ca3af;
           --border: #4b5563; --hover: #374151; --active: #4b5563; --accent: #60a5fa; --accent-hover: #3b82f6;
           --on-accent: #111827; --ring: #1e40af; --danger: #f87171; --overlay: rgba(0, 0, 0, 0.7);
@@ -109,6 +109,32 @@
       html.tablet #textStampDialog button:not(.swatch), html.tablet #textStampDialog select,
       html.tablet #textStampDialog input[type="number"] { min-height: 40px; }
       html.tablet #textStampDialog .swatch { width: 34px; height: 34px; }
+      /* Price form (price_per_amount): small Hebrew (RTL) dialog opened by a finger tap on an "x12" amount. */
+      #priceDialog { border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+        width: min(320px, calc(100vw - 32px)); background: var(--surface); color: var(--text);
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); }
+      #priceDialog::backdrop { background: var(--overlay); }
+      #priceDialog h3 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+      #priceDialog label.row { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 13px;
+        color: var(--muted); }
+      #priceDialog label.row > select, #priceDialog label.row > .money { flex: 1; }
+      #priceDialog .money { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 15px; }
+      #priceDialog input[type="number"], #priceDialog select { width: 100%; box-sizing: border-box; font: inherit;
+        font-size: 16px; padding: 6px 8px; color: var(--text); background: var(--input); border: 1px solid var(--border);
+        border-radius: 8px; outline: none; }
+      #priceDialog input[type="number"] { direction: ltr; text-align: left; }
+      #priceDialog input:focus, #priceDialog select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+      #priceDialog .buttons { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+      #priceDialog .buttons .spacer { flex: 1; }
+      #priceDialog button { font: inherit; font-size: 13px; color: var(--text); background: var(--surface-alt);
+        border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+      #priceDialog button:hover { background: var(--active); }
+      #priceDialog button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent);
+        font-weight: 600; }
+      #priceDialog button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+      #priceDialog button.danger { color: var(--danger); }
+      html.tablet #priceDialog button, html.tablet #priceDialog select,
+      html.tablet #priceDialog input[type="number"] { min-height: 44px; }
       /* Preferences dialog (desktop): category list on the left, one category's settings on the right.
          `.compact` (set from the script on tablets / narrow windows) turns the list into a row of tabs. */
       #settingsDialog { border: 1px solid var(--border); border-radius: 12px; padding: 0; overflow: hidden;
@@ -256,6 +282,13 @@
               <span>
                 Show a "+" cursor when the pen hovers
                 <small>While a drawing tool is active, the pen shows a crosshair over the page before it touches. Off by default.</small>
+              </span>
+            </label>
+            <label class="switch" style="margin-top: 18px">
+              <input type="checkbox" id="settingsPricePerAmount" />
+              <span>
+                Price per amount (tablet mode)
+                <small>A finger tap on an amount like "x12" in the page text opens a small form to write its price; tap the amount or the price again to change it. Off by default.</small>
               </span>
             </label>
             <label class="switch" style="margin-top: 18px">
