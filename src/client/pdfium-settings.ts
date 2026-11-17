@@ -10,7 +10,7 @@
 //   openFit   zoom a file opens at: fit-width, fit-page, the last fit mode used, or the zoom last left
 //   mouseGestures  the finger gestures also work with the mouse: Ctrl+double-click toggles fit, Ctrl+press-and-hold stamps text
 //   penCrosshair  show the "+" cursor while a pen hovers over the page with a drawing tool active (default off)
-//   pricePerAmount  tablet mode: a finger tap on an "x12" amount in the page text opens a small Hebrew price form (default off)
+//   priceTap        tablet mode: a finger tap on an "x12" amount in the page text opens a small Hebrew price form (default on; can be turned off)
 //   pasteAt   where Ctrl+V puts copied annotations: at the mouse, at their original position, or centred in the view
 //   openIn    desktop: what opening another PDF from Explorer does while the app runs: replace the file in the current window
 //             ("single", default) or open it in a new window ("multi"; the first four windows split the screen, see tiling.rs)
@@ -51,7 +51,7 @@ interface Settings {
   /** Pen hovering over the page shows the drawing tool's "+" cursor; off hides it (default). */
   penCrosshair: boolean;
   /** Tablet mode: a finger tap on an "x12" amount opens the price form (price_per_amount); default off. */
-  pricePerAmount: boolean;
+  priceTap: boolean;
   /** Where pasted annotations land (Ctrl+V): under the mouse, at the position they were copied from, or in the middle of the view. */
   pasteAt: PasteAt;
   /** A PDF opened from Explorer while the app runs: shown in the current window, or in a new one. */
@@ -72,7 +72,7 @@ const OPEN_FITS: OpenFit[] = ["width", "page", "lastFit", "lastDoc"];
 const PASTE_ATS: PasteAt[] = ["mouse", "same", "view"];
 const OPEN_INS: OpenIn[] = ["single", "multi"];
 
-const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", mouseGestures: false, penCrosshair: false, pricePerAmount: false, pasteAt: "mouse", openIn: "single", raiseTogether: true, autoUpdate: true, fullscreen: false, previousPdfApp: null });
+const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", mouseGestures: false, penCrosshair: false, priceTap: true, pasteAt: "mouse", openIn: "single", raiseTogether: true, autoUpdate: true, fullscreen: false, previousPdfApp: null });
 
 /** Unknown / missing / wrongly typed keys fall back to the defaults (so old `{autosave}` data still loads). */
 function load(): Settings {
@@ -89,7 +89,8 @@ function load(): Settings {
         openFit: OPEN_FITS.includes(p.openFit) ? p.openFit : d.openFit,
         mouseGestures: typeof p.mouseGestures === "boolean" ? p.mouseGestures : d.mouseGestures,
         penCrosshair: typeof p.penCrosshair === "boolean" ? p.penCrosshair : d.penCrosshair,
-        pricePerAmount: typeof p.pricePerAmount === "boolean" ? p.pricePerAmount : d.pricePerAmount,
+        // Was "pricePerAmount" (default off) before it became default on: old saved values are ignored.
+        priceTap: typeof p.priceTap === "boolean" ? p.priceTap : d.priceTap,
         pasteAt: PASTE_ATS.includes(p.pasteAt) ? p.pasteAt : d.pasteAt,
         openIn: OPEN_INS.includes(p.openIn) ? p.openIn : d.openIn,
         raiseTogether: typeof p.raiseTogether === "boolean" ? p.raiseTogether : d.raiseTogether,
@@ -128,7 +129,7 @@ export const mouseGesturesEnabled = () => settings.mouseGestures;
 export const penCrosshairEnabled = () => settings.penCrosshair;
 
 /** Whether a finger tap on an "x12" amount opens the price form (tablet mode only; see the header comment). */
-export const pricePerAmountEnabled = () => settings.pricePerAmount;
+export const pricePerAmountEnabled = () => settings.priceTap;
 
 /** Where pasted annotations are placed (see the header comment). */
 export const pasteAtMode = (): PasteAt => settings.pasteAt;
@@ -383,7 +384,7 @@ export function openSettings() {
   select(dialog, "settingsOpenFit").value = settings.openFit;
   dialog.querySelector<HTMLInputElement>("#settingsMouseGestures")!.checked = settings.mouseGestures;
   dialog.querySelector<HTMLInputElement>("#settingsPenCrosshair")!.checked = settings.penCrosshair;
-  dialog.querySelector<HTMLInputElement>("#settingsPricePerAmount")!.checked = settings.pricePerAmount;
+  dialog.querySelector<HTMLInputElement>("#settingsPricePerAmount")!.checked = settings.priceTap;
   select(dialog, "settingsPasteAt").value = settings.pasteAt;
   select(dialog, "settingsOpenIn").value = settings.openIn;
   dialog.querySelector<HTMLInputElement>("#settingsRaiseTogether")!.checked = settings.raiseTogether;
@@ -410,7 +411,7 @@ export function initSettings(hooks?: { onAutoUpdateChange?: () => void; onPriceP
   on("#settingsMouseGestures", (el) => update({ mouseGestures: el.checked }));
   on("#settingsPenCrosshair", (el) => update({ penCrosshair: el.checked }));
   on("#settingsPricePerAmount", (el) => {
-    update({ pricePerAmount: el.checked });
+    update({ priceTap: el.checked });
     hooks?.onPricePerAmountChange?.();
   });
   on("#settingsAutoUpdate", (el) => {

@@ -111,7 +111,7 @@
       html.tablet #textStampDialog .swatch { width: 34px; height: 34px; }
       /* Price form (price_per_amount): small Hebrew (RTL) dialog opened by a finger tap on an "x12" amount. */
       #priceDialog { border: 1px solid var(--border); border-radius: 12px; padding: 16px;
-        width: min(320px, calc(100vw - 32px)); background: var(--surface); color: var(--text);
+        width: min(340px, calc(100vw - 32px)); background: var(--surface); color: var(--text);
         box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); }
       #priceDialog::backdrop { background: var(--overlay); }
       #priceDialog h3 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
@@ -119,10 +119,18 @@
         color: var(--muted); }
       #priceDialog label.row > select, #priceDialog label.row > .money { flex: 1; }
       #priceDialog .money { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 15px; }
-      #priceDialog input[type="number"], #priceDialog select { width: 100%; box-sizing: border-box; font: inherit;
+      #priceDialog input[type="text"], #priceDialog select { width: 100%; box-sizing: border-box; font: inherit;
         font-size: 16px; padding: 6px 8px; color: var(--text); background: var(--input); border: 1px solid var(--border);
         border-radius: 8px; outline: none; }
-      #priceDialog input[type="number"] { direction: ltr; text-align: left; }
+      #priceDialog input[type="text"] { direction: ltr; text-align: left; font-size: 20px; font-weight: 600;
+        cursor: default; caret-color: transparent; }
+      #priceDialog .calc-result { min-height: 20px; margin-top: 4px; text-align: left; font-size: 14px;
+        color: var(--muted); }
+      #priceDialog .keypad { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 6px; }
+      #priceDialog .keypad button { font-size: 20px; padding: 0; min-height: 48px; }
+      #priceDialog .keypad button.op { background: var(--active); color: var(--accent); font-weight: 600; }
+      #priceDialog .keypad button.eq { grid-column: 1 / -1; min-height: 44px; }
+      #priceDialog .money > button { flex: none; }
       #priceDialog input:focus, #priceDialog select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
       #priceDialog .buttons { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
       #priceDialog .buttons .spacer { flex: 1; }
@@ -134,7 +142,7 @@
       #priceDialog button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
       #priceDialog button.danger { color: var(--danger); }
       html.tablet #priceDialog button, html.tablet #priceDialog select,
-      html.tablet #priceDialog input[type="number"] { min-height: 44px; }
+      html.tablet #priceDialog input[type="text"] { min-height: 44px; }
       /* Preferences dialog (desktop): category list on the left, one category's settings on the right.
          `.compact` (set from the script on tablets / narrow windows) turns the list into a row of tabs. */
       #settingsDialog { border: 1px solid var(--border); border-radius: 12px; padding: 0; overflow: hidden;

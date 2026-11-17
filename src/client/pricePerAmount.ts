@@ -7,8 +7,14 @@
 
 import { withTextDir } from "./textStamp";
 
-/** An amount written as "x" or "X" and digits. */
-const AMOUNT_RE = /x\d+/gi;
+/**
+ * An amount: "x" or "X" and digits ("x12"), or digits then "x" ("12X"): some PDFs store the characters
+ * of a right-to-left line in reverse, so "X80" on screen is "80X" in the page text. "M8X4" gives "X4".
+ */
+const AMOUNT_RE = /x\d+|\d+x(?!\d)/gi;
+
+/** The amount as shown to the user, always letter first: "80X" -> "X80". */
+const amountLabel = (s: string) => (/^\d/.test(s) ? s.slice(-1) + s.slice(0, -1) : s);
 
 export type PriceMode = "unit" | "all";
 
@@ -143,6 +149,7 @@ async function findAmounts(engine: any, doc: any, pageIndex: number): Promise<Am
     AMOUNT_RE.lastIndex = 0;
     for (let m = AMOUNT_RE.exec(text); m; m = AMOUNT_RE.exec(text)) {
       let rect: AmountRect | null = null;
+      let inked = true; // rect is the ink of the characters (cap height ~0.72 em); else the run's line box (~1.15 em)
       for (let i = 0; i < m[0].length; i++) {
         const g = glyphAt.get(run.charIndex + m.index + i);
         if (!g) continue;
@@ -150,9 +157,14 @@ async function findAmounts(engine: any, doc: any, pageIndex: number): Promise<Am
       }
       // No character boxes (or the run is exactly the amount): the run's own box is the best there is.
       if (!rect || (m.index === 0 && m[0].length === text.length)) {
-        rect = { x: run.rect.x, y: run.rect.y, width: run.rect.width, height: run.rect.height };
+        inked = false;
+        const r = run.rect; // { origin: {x, y}, size: {width, height} }
+        rect = { x: r.origin.x, y: r.origin.y, width: r.size.width, height: r.size.height };
       }
-      out.push({ text: m[0], rect, fontSize: run.fontSize || rect.height });
+      // The size the text really shows at: the run's own fontSize is before the text matrix (a PDF may draw 30 "pt" text
+      // scaled down to 14), so it is read off the boxes instead.
+      const fontSize = Math.round((rect.height / (inked ? 0.72 : 1.15)) * 10) / 10 || run.fontSize;
+      out.push({ text: amountLabel(m[0]), rect, fontSize });
     }
   }
   return out;
@@ -165,6 +177,27 @@ function union(a: AmountRect, b: AmountRect): AmountRect {
 }
 
 // ---------- the form ----------
+
+const OPERATORS = "+−×÷";
+
+/**
+ * The value of a sum typed on the form's calculator ("12.5×3+2" = 39.5): × and ÷ before + and −, a dangling
+ * operator at the end ignored. NaN for an empty or impossible one (division by zero).
+ */
+export function calculate(expr: string): number {
+  const tokens = expr.replace(/[+−×÷]+$/, "").match(/\d+\.?\d*|\.\d+|[+−×÷]/g);
+  if (!tokens || tokens.join("") !== expr.replace(/[+−×÷]+$/, "")) return NaN;
+  let i = 0;
+  const num = (): number => (/^[\d.]/.test(tokens[i] ?? "") ? Number(tokens[i++]) : NaN);
+  const term = (): number => {
+    let v = num();
+    while (tokens[i] === "×" || tokens[i] === "÷") v = tokens[i++] === "×" ? v * num() : v / num();
+    return v;
+  };
+  let v = term();
+  while (tokens[i] === "+" || tokens[i] === "−") v = tokens[i++] === "+" ? v + term() : v - term();
+  return i === tokens.length && Number.isFinite(v) ? v : NaN;
+}
 
 export interface PriceFormInit {
   /** The amount being priced, e.g. "x12". */
@@ -196,8 +229,15 @@ export function promptPrice(init: PriceFormInit): Promise<PriceFormResult> {
         </select>
       </label>
       <label class="row">סכום
-        <span class="money">${CURRENCY}<input type="number" data-act="price" min="0" step="any" inputmode="decimal" /></span>
+        <span class="money">${CURRENCY}<input type="text" data-act="price" readonly inputmode="none" placeholder="0" autocomplete="off" /><button type="button" data-act="clear" aria-label="נקה">נקה</button></span>
       </label>
+      <div class="calc-result" dir="ltr" data-act="result"></div>
+      <div class="keypad" dir="ltr">
+        ${["7", "8", "9", "÷", "4", "5", "6", "×", "1", "2", "3", "−", ".", "0", "⌫", "+"]
+          .map((k) => `<button type="button" data-key="${k}"${"÷×−+".includes(k) ? ' class="op"' : ""}>${k}</button>`)
+          .join("")}
+        <button type="button" class="eq" data-key="=">=</button>
+      </div>
       <div class="buttons">
         ${init.canDelete ? '<button type="button" class="danger" data-act="delete">מחק</button>' : ""}
         <span class="spacer"></span>
@@ -214,6 +254,41 @@ export function promptPrice(init: PriceFormInit): Promise<PriceFormResult> {
   const priceInput = dialog.querySelector<HTMLInputElement>('[data-act="price"]')!;
   modeSel.value = init.mode ?? "unit";
   if (init.price !== undefined) priceInput.value = formatNumber(init.price);
+  // The price is worked out on the form's own small calculator: the input is read-only (and says inputmode "none")
+  // so the tablet's on-screen keyboard never opens over the page. It shows the sum typed so far ("12.5×3+2").
+  const resultEl = dialog.querySelector<HTMLElement>('[data-act="result"]')!;
+  const showResult = () => {
+    const v = priceInput.value;
+    const r = /[+−×÷]/.test(v.replace(/^−/, "")) ? calculate(v) : NaN;
+    resultEl.textContent = Number.isFinite(r) ? `= ${formatNumber(r)}` : "";
+  };
+  const press = (key: string) => {
+    priceInput.removeAttribute("aria-invalid");
+    let v = priceInput.value;
+    const last = v.slice(-1);
+    const num = v.slice(Math.max(...[...OPERATORS].map((o) => v.lastIndexOf(o))) + 1); // the number being typed
+    if (key === "⌫") v = v.slice(0, -1);
+    else if (key === "clear") v = "";
+    else if (key === "=") {
+      const r = calculate(v);
+      if (!Number.isFinite(r)) return;
+      v = formatNumber(r);
+    } else if (OPERATORS.includes(key)) {
+      if (!v) return;
+      v = OPERATORS.includes(last) ? v.slice(0, -1) + key : v + key;
+    } else if (key === ".") {
+      if (num.includes(".")) return;
+      v += num ? "." : "0.";
+    } else if (/^\d$/.test(key)) {
+      const dot = num.indexOf(".");
+      if (dot >= 0 && num.length - dot > 2) return; // two decimals at most
+      if (num.length >= 9) return;
+      v = num === "0" ? v.slice(0, -1) + key : v + key;
+    } else return;
+    priceInput.value = v;
+    showResult();
+  };
+  showResult();
   document.body.append(dialog);
   openForm = dialog;
 
@@ -224,12 +299,30 @@ export function promptPrice(init: PriceFormInit): Promise<PriceFormResult> {
       result = "delete";
       dialog.close();
     });
+    dialog.querySelector('[data-act="clear"]')!.addEventListener("click", () => press("clear"));
+    for (const b of dialog.querySelectorAll<HTMLButtonElement>("[data-key]")) {
+      b.addEventListener("click", () => press(b.dataset.key!));
+    }
+    // A real keyboard (desktop) types into the same field.
+    dialog.addEventListener("keydown", (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).tagName === "SELECT") return;
+      if (/^[0-9.]$/.test(e.key)) press(e.key);
+      else if (e.key === "Backspace") press("⌫");
+      else if (e.key === "Delete") press("clear");
+      else if (e.key === ",") press(".");
+      else if (e.key === "+") press("+");
+      else if (e.key === "-") press("−");
+      else if (e.key === "*") press("×");
+      else if (e.key === "/") press("÷");
+      else if (e.key === "=") press("=");
+      else return;
+      e.preventDefault();
+    });
     const form = dialog.querySelector("form")!;
     form.addEventListener("submit", (e) => {
-      const price = priceInput.valueAsNumber;
+      const price = Math.round(calculate(priceInput.value) * 100) / 100;
       if (!Number.isFinite(price) || price < 0) {
         e.preventDefault(); // stay open, ask again
-        priceInput.focus();
         priceInput.setAttribute("aria-invalid", "true");
         return;
       }
@@ -254,7 +347,6 @@ export function promptPrice(init: PriceFormInit): Promise<PriceFormResult> {
       resolve(result);
     });
     dialog.showModal();
-    priceInput.focus();
-    priceInput.select();
+    (dialog.querySelector('[data-act="ok"]') as HTMLElement).focus(); // not the input: no on-screen keyboard
   });
 }

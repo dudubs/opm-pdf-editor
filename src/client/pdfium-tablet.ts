@@ -76,10 +76,32 @@ interface PageRect {
   height: number;
 }
 
-/** price_per_amount debug trace (browser console, "[price]"): shows why a tap did or did not open the form. */
+/**
+ * price_per_amount debug trace: shows why a tap did or did not open the form. Browser console ("[price]")
+ * when the setting is on; on the web build always also posted to the server's debug log
+ * (`/api/debug-log` -> DATA_DIR/debug-events.log) so it can be read on the dev machine. WIP, remove later.
+ */
+const plogSession = Math.random().toString(36).slice(2, 7);
+let plogQueue: string[] = [];
 const plog = (...args: unknown[]) => {
-  if (pricePerAmountEnabled()) console.log("[price]", ...args);
+  const msg = args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ");
+  if (pricePerAmountEnabled()) console.log("[price]", msg);
+  if ("__TAURI_INTERNALS__" in window) return;
+  plogQueue.push(JSON.stringify({ price: plogSession, at: new Date().toISOString().slice(11, 23), msg }));
+  if (plogQueue.length === 1) {
+    setTimeout(() => {
+      const body = plogQueue.join("\n");
+      plogQueue = [];
+      fetch("/api/debug-log", { method: "POST", headers: { "Content-Type": "text/plain" }, body, keepalive: true }).catch(
+        () => {},
+      );
+    }, 300);
+  }
 };
+plog(
+  `page loaded: setting=${pricePerAmountEnabled()} coarsePointer=${matchMedia("(pointer: coarse)").matches} ` +
+    `touchPoints=${navigator.maxTouchPoints} ua=${navigator.userAgent}`,
+);
 
 function loadTabletMode(): boolean {
   try {
@@ -1270,8 +1292,8 @@ export function initTablet({
 
 
   // ---------- price per amount ----------
-  // A finger tap on an amount in the page text ("x12") opens the price form. The price is a text stamp placed just
-  // above the amount, with a small arrow from the stamp to the amount. Both carry marks in their `custom` data
+  // A finger tap on an amount in the page text ("x12") opens the price form. The price is a text stamp placed on the
+  // same line as the amount, on the side away from the nearer page edge, with a small arrow from the stamp to the amount. Both carry marks in their `custom` data
   // (PRICE_KEY on the stamp: mode, price and the amount it belongs to; ARROW_KEY on the arrow: the stamp's id), so
   // tapping the amount again, or the stamp, re-edits the price; a re-edit redraws both, keeping the stamp where it is.
   let engine: any = null;
@@ -1442,7 +1464,7 @@ export function initTablet({
     if (gone) return;
 
     const style = normalizeTextStyle(
-      current ? textStyleOf(current) : { color: PRICE_COLOR, size: Math.min(40, Math.max(8, Math.round(fontSize ?? 12))) },
+      current ? textStyleOf(current) : { color: PRICE_COLOR, size: fontSize ?? 12 }, // the amount's own size
     );
     const stored = priceText(r.mode, r.price);
     const { canvas, width, height } = renderTextToCanvas(stored, undefined, style);
@@ -1453,23 +1475,21 @@ export function initTablet({
       const was = displayedRect(pageIndex, current.rect); // stays where the user put it (centred on the same point)
       box = { x: was.x + was.width / 2 - width / 2, y: was.y + was.height / 2 - height / 2, width, height };
     } else {
-      // On the side of the amount the text's own "up" points to (on a rotated page that is left / right / down on
-      // screen), so the stamp never lands on the line of text it belongs to. No room there: the opposite side.
-      const gap = Math.max(10, style.size * 0.9); // room for the arrow
-      const up = [{ x: 0, y: -1 }, { x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }][pageRotation(pageIndex)]!;
-      const at = (d: { x: number; y: number }): PageRect => {
-        const reach = (d.x ? mBox.width / 2 + width / 2 : mBox.height / 2 + height / 2) + gap;
-        return {
-          x: mBox.x + mBox.width / 2 + d.x * reach - width / 2,
-          y: mBox.y + mBox.height / 2 + d.y * reach - height / 2,
-          width,
-          height,
-        };
-      };
-      const fits = (b: PageRect) =>
-        !frame || (b.x >= 0 && b.y >= 0 && b.x + b.width <= frame.width && b.y + b.height <= frame.height);
-      box = at(up);
-      if (!fits(box) && fits(at({ x: -up.x, y: -up.y }))) box = at({ x: -up.x, y: -up.y });
+      // On the same line as the amount, on the side with more room: an amount in the left half of the page gets its
+      // price on its right, one in the right half on its left (so the stamp stays on the page, away from the edge).
+      // No room on that side: the other one.
+      const gap = Math.max(12, style.size * 1.2); // room for the arrow
+      const cy = mBox.y + mBox.height / 2;
+      const at = (dir: 1 | -1): PageRect => ({
+        x: dir > 0 ? mBox.x + mBox.width + gap : mBox.x - gap - width,
+        y: cy - height / 2,
+        width,
+        height,
+      });
+      const fits = (b: PageRect) => !frame || (b.x >= 0 && b.x + b.width <= frame.width);
+      const pref: 1 | -1 = frame && mBox.x + mBox.width / 2 > frame.width / 2 ? -1 : 1;
+      box = at(pref);
+      if (!fits(box) && fits(at(-pref as 1 | -1))) box = at(-pref as 1 | -1);
       if (frame) {
         box.x = Math.max(0, Math.min(frame.width - width, box.x));
         box.y = Math.max(0, Math.min(frame.height - height, box.y));
