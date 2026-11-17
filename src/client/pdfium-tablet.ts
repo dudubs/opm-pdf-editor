@@ -649,10 +649,18 @@ export function initTablet({
     if (!caps || !id) return;
     const pageIndex = pointToPage(clientX, clientY)?.pageIndex ?? caps.scroll.forDocument(id).getCurrentPage?.() - 1;
     // In a fit mode: switch to the other one. Zoomed by hand (pinch): go back to the last fit.
-    const level = caps.zoom.forDocument(id).getState().zoomLevel;
-    const next: FitMode = level === "fit-page" ? "fit-width" : level === "fit-width" ? "fit-page" : lastFit;
-    zoomToPage(next, pageIndex);
+    // A per-page fit (fitTargetPage) is a plain number, recognised by the zoom it set.
+    const st = caps.zoom.forDocument(id).getState();
+    const now: FitMode | null =
+      isFit(st.zoomLevel) ? st.zoomLevel : numericFit && Math.abs(numericFit.zoom - st.currentZoomLevel) < 0.0005 ? numericFit.mode : null;
+    const next: FitMode = now === "fit-page" ? "fit-width" : now === "fit-width" ? "fit-page" : lastFit;
+    // fit-page fits the tapped page's own height (not the tallest page of the file, which leaves a short page small).
+    if (next === "fit-page") fitTargetPage("page", pageIndex);
+    else zoomToPage(next, pageIndex);
   }
+
+  /** The numeric zoom a per-page fit (fitTargetPage) last set, so the double-tap toggle knows it is still in that fit. */
+  let numericFit: { zoom: number; mode: FitMode } | null = null;
 
   /**
    * Switches to a fit mode and shows the top-left of the given page, in one step.
@@ -694,6 +702,7 @@ export function initTablet({
     const zoom = Math.floor((mode === "width" ? availW / w : Math.min(availW / w, availH / h)) * 1000) / 1000;
     lastFit = mode === "width" ? "fit-width" : "fit-page";
     saveLastFit(lastFit);
+    numericFit = { zoom, mode: lastFit };
     caps.zoom.forDocument(id).requestZoom(zoom);
     if (mode === "width") {
       sc.scrollToPage({ pageNumber: pageIndex + 1, behavior: "instant", alignX: 0, alignY: 0 });
