@@ -1,6 +1,6 @@
 // Tablet mode for the PDFium (EmbedPDF) editor — same behaviour as the pdf.js editor's tablet mode:
 //   pen    draws ink; barrel button / eraser end erases the strokes it touches while held
-//   finger scrolls (one finger), a tap on a PDF link follows it, pinch-zooms (EmbedPDF's own gesture), double-tap toggles fit-page /
+//   finger scrolls (one finger; in fit-page a swipe turns to the next / previous page, fitted - preference pageSwipe), a tap on a PDF link follows it, pinch-zooms (EmbedPDF's own gesture), double-tap toggles fit-page /
 //          fit-width, a long press starts a text stamp: lift without moving for text centred on that point at the
 //          default font size, or keep the finger down and drag to draw the box the text will fill
 //   mouse  never draws; it only interacts with existing annotations. With the "Finger gestures with the mouse"
@@ -19,7 +19,7 @@
 // is done here. Pointer events are filtered in the capture phase on the viewer's host element, before
 // they reach the plugin's listeners inside the shadow DOM.
 
-import { linkFitMode, mouseGesturesEnabled, pasteAtMode, penCrosshairEnabled, pricePerAmountEnabled } from "./pdfium-settings";
+import { linkFitMode, mouseGesturesEnabled, pageSwipeEnabled, pasteAtMode, penCrosshairEnabled, pricePerAmountEnabled } from "./pdfium-settings";
 import {
   amountsIfReady,
   ARROW_KEY,
@@ -503,6 +503,7 @@ export function initTablet({
   const touches = new Map<number, { x: number; y: number }>();
   let panBlocked = false; // a second finger joined: pinch owns the gesture until all fingers lift
   let pan: { scroller: HTMLElement; x: number; y: number; t: number; vx: number; vy: number } | null = null;
+  let swipe: Swipe | null = null; // the pan in progress is a fit-page swipe
   let flingRaf = 0;
 
   function fling(sc: HTMLElement, vx: number, vy: number) {
@@ -650,9 +651,7 @@ export function initTablet({
     const pageIndex = pointToPage(clientX, clientY)?.pageIndex ?? caps.scroll.forDocument(id).getCurrentPage?.() - 1;
     // In a fit mode: switch to the other one. Zoomed by hand (pinch): go back to the last fit.
     // A per-page fit (fitTargetPage) is a plain number, recognised by the zoom it set.
-    const st = caps.zoom.forDocument(id).getState();
-    const now: FitMode | null =
-      isFit(st.zoomLevel) ? st.zoomLevel : numericFit && Math.abs(numericFit.zoom - st.currentZoomLevel) < 0.0005 ? numericFit.mode : null;
+    const now = currentFit();
     const next: FitMode = now === "fit-page" ? "fit-width" : now === "fit-width" ? "fit-page" : lastFit;
     // fit-page fits the tapped page's own height (not the tallest page of the file, which leaves a short page small).
     if (next === "fit-page") fitTargetPage("page", pageIndex);
@@ -661,6 +660,61 @@ export function initTablet({
 
   /** The numeric zoom a per-page fit (fitTargetPage) last set, so the double-tap toggle knows it is still in that fit. */
   let numericFit: { zoom: number; mode: FitMode } | null = null;
+
+  /** The fit mode the view is in right now (EmbedPDF's own, or a per-page fit recognised by its zoom), or null after a manual zoom. */
+  function currentFit(): FitMode | null {
+    const id = docId();
+    if (!caps || !id) return null;
+    const st = caps.zoom.forDocument(id).getState();
+    if (isFit(st.zoomLevel)) return st.zoomLevel;
+    return numericFit && Math.abs(numericFit.zoom - st.currentZoomLevel) < 0.0005 ? numericFit.mode : null;
+  }
+
+  // ---------- swipe = one page (fit-page only) ----------
+  // In fit-page a one-finger drag still moves the page under the finger, but on release the view flies to the next /
+  // previous page (by drag direction) fitted again, or back to the same page for a short drag. No fling.
+  const SWIPE_MIN_PX = 40;
+  const SWIPE_MIN_FRACTION = 0.12; // of the view height
+  const SWIPE_TAP_PX = 3;
+  const SWIPE_FLICK_MIN_PX = 15;
+  const SWIPE_FLICK_SPEED = 0.4; // px/ms
+  type Swipe = { from: number; x0: number; y0: number };
+
+  /** The page being looked at: the one under the middle of the view. */
+  function pageInView(): number | null {
+    const id = docId();
+    const sc = scroller();
+    if (!caps || !id || !sc) return null;
+    const r = sc.getBoundingClientRect();
+    const hit = pointToPage(r.left + r.width / 2, r.top + r.height / 2)?.pageIndex;
+    if (typeof hit === "number") return hit;
+    const cur = caps.scroll.forDocument(id).getCurrentPage?.();
+    return typeof cur === "number" ? cur - 1 : null;
+  }
+
+  /** Called at the start of a finger pan: a swipe gesture if the view is a fit-page and the preference is on. */
+  function beginSwipe(x: number, y: number): Swipe | null {
+    if (!tablet || !pageSwipeEnabled() || currentFit() !== "fit-page") return null;
+    const from = pageInView();
+    return from === null || from < 0 ? null : { from, x0: x, y0: y };
+  }
+
+  /** The finger lifted (or the touch was cancelled): fit the page it turned to, or the same page again. */
+  function endSwipe(sw: Swipe, x: number, y: number, vy: number, cancelled: boolean) {
+    const id = docId();
+    const sc = scroller();
+    if (!caps || !id || !sc) return;
+    const dx = x - sw.x0;
+    const dy = y - sw.y0;
+    if (Math.hypot(dx, dy) < SWIPE_TAP_PX) return; // a tap: the finger did not move, leave the view alone (a smaller drag snaps back)
+    const count = (caps.scroll.forDocument(id).getSpreadPagesWithRotatedSize?.() as any[] | undefined)?.flat().length ?? 0;
+    const far = Math.abs(dy) > Math.max(SWIPE_MIN_PX, sc.clientHeight * SWIPE_MIN_FRACTION);
+    const flick = Math.abs(dy) > SWIPE_FLICK_MIN_PX && Math.abs(vy) > SWIPE_FLICK_SPEED;
+    const step = !cancelled && Math.abs(dy) > Math.abs(dx) && (far || flick) ? (dy < 0 ? 1 : -1) : 0;
+    const target = Math.max(0, Math.min(count > 0 ? count - 1 : sw.from, sw.from + step));
+    plog(`swipe dy=${Math.round(dy)} vy=${vy.toFixed(2)} page ${sw.from + 1} -> ${target + 1}`);
+    fitTargetPage("page", target);
+  }
 
   /**
    * Switches to a fit mode and shows the top-left of the given page, in one step.
@@ -774,6 +828,7 @@ export function initTablet({
         panBlocked = true;
         multiTouch = true;
         pan = null;
+        swipe = null; // a second finger: pinch owns the gesture
         cancelHold();
         cancelArea();
         return;
@@ -796,6 +851,7 @@ export function initTablet({
       const sc = scroller();
       if (sc && activeToolId() === "ink") {
         pan = { scroller: sc, x: e.clientX, y: e.clientY, t: e.timeStamp, vx: 0, vy: 0 };
+        swipe = beginSwipe(e.clientX, e.clientY);
       }
     } else if (type === "pointermove") {
       if (area) {
@@ -811,7 +867,7 @@ export function initTablet({
         const dx = e.clientX - pan.x;
         const dy = e.clientY - pan.y;
         const dt = Math.max(1, e.timeStamp - pan.t);
-        pan.scroller.scrollLeft -= dx;
+        if (!swipe) pan.scroller.scrollLeft -= dx; // a swipe turns pages: vertical only
         pan.scroller.scrollTop -= dy;
         // Smoothed velocity (px/ms) for the fling on release.
         pan.vx = pan.vx * 0.6 + (dx / dt) * 0.4;
@@ -825,13 +881,17 @@ export function initTablet({
       cancelHold();
       touches.delete(e.pointerId);
       const wasPan = pan;
+      const wasSwipe = swipe;
       pan = null;
+      swipe = null;
       if (area) {
         if (type === "pointerup" && touches.size === 0) finishArea();
         else cancelArea();
       }
       if (touches.size > 0) return;
-      if (wasPan && !panBlocked && type === "pointerup" && Math.hypot(wasPan.vx, wasPan.vy) > 0.15) {
+      if (wasSwipe && wasPan && !panBlocked) {
+        endSwipe(wasSwipe, wasPan.x, wasPan.y, wasPan.vy, type !== "pointerup");
+      } else if (wasPan && !panBlocked && type === "pointerup" && Math.hypot(wasPan.vx, wasPan.vy) > 0.15) {
         fling(wasPan.scroller, wasPan.vx, wasPan.vy);
       }
       if (holdFired) {
