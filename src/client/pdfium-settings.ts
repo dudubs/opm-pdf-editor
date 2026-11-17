@@ -10,7 +10,7 @@
 //   openFit   zoom a file opens at: fit-width, fit-page, the last fit mode used, or the zoom last left
 //   linkFit   tablet mode: the view an internal (page to page) link jump lands in: the linked page fitted whole and
 //             centred (default), fitted to the width from its top, or normal (keep the current zoom)
-//   pageSwipe tablet mode: in fit-page a one-finger swipe turns to the next / previous page, fitted (default on)
+//   pageAutoFit tablet mode: in fit-page, when scrolling stops on another page, that page is fitted too (default on)
 //   mouseGestures  the finger gestures also work with the mouse: Ctrl+double-click toggles fit, Ctrl+press-and-hold stamps text
 //   penCrosshair  show the "+" cursor while a pen hovers over the page with a drawing tool active (default off)
 //   priceTap        tablet mode: a finger tap on an "x12" amount in the page text opens a small Hebrew price form (default on; can be turned off)
@@ -52,8 +52,8 @@ interface Settings {
   openFit: OpenFit;
   /** Tablet mode: zoom after following a page-to-page link (normal = leave the zoom as it is). */
   linkFit: LinkFit;
-  /** Tablet mode: in fit-page a one-finger swipe flies to the next / previous page instead of free scrolling. */
-  pageSwipe: boolean;
+  /** Tablet mode: in fit-page, a scroll that stops on another page fits that page. */
+  pageAutoFit: boolean;
   /** Ctrl+double-click / Ctrl+press-and-hold with the mouse do what double-tap / long press do with a finger. */
   mouseGestures: boolean;
   /** Pen hovering over the page shows the drawing tool's "+" cursor; off hides it (default). */
@@ -81,7 +81,7 @@ const LINK_FITS: LinkFit[] = ["page", "width", "normal"];
 const PASTE_ATS: PasteAt[] = ["mouse", "same", "view"];
 const OPEN_INS: OpenIn[] = ["single", "multi"];
 
-const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", linkFit: "page", pageSwipe: true, mouseGestures: false, penCrosshair: false, priceTap: true, pasteAt: "mouse", openIn: "single", raiseTogether: true, autoUpdate: true, fullscreen: false, previousPdfApp: null });
+const defaults = (): Settings => ({ autosave: true, onPage: true, onClose: true, target: "direct", recovery: "auto", openFit: "page", linkFit: "page", pageAutoFit: true, mouseGestures: false, penCrosshair: false, priceTap: true, pasteAt: "mouse", openIn: "single", raiseTogether: true, autoUpdate: true, fullscreen: false, previousPdfApp: null });
 
 /** Unknown / missing / wrongly typed keys fall back to the defaults (so old `{autosave}` data still loads). */
 function load(): Settings {
@@ -97,7 +97,7 @@ function load(): Settings {
         recovery: RECOVERIES.includes(p.recovery) ? p.recovery : d.recovery,
         openFit: OPEN_FITS.includes(p.openFit) ? p.openFit : d.openFit,
         linkFit: LINK_FITS.includes(p.linkFit) ? p.linkFit : d.linkFit,
-        pageSwipe: typeof p.pageSwipe === "boolean" ? p.pageSwipe : d.pageSwipe,
+        pageAutoFit: typeof p.pageAutoFit === "boolean" ? p.pageAutoFit : d.pageAutoFit,
         mouseGestures: typeof p.mouseGestures === "boolean" ? p.mouseGestures : d.mouseGestures,
         penCrosshair: typeof p.penCrosshair === "boolean" ? p.penCrosshair : d.penCrosshair,
         // Was "pricePerAmount" (default off) before it became default on: old saved values are ignored.
@@ -136,8 +136,8 @@ export const openFitMode = (): OpenFit => settings.openFit;
 /** How a page-to-page link jump is shown in tablet mode (see the header comment). */
 export const linkFitMode = (): LinkFit => settings.linkFit;
 
-/** Whether a one-finger swipe in fit-page turns the page (tablet mode; see the header comment). */
-export const pageSwipeEnabled = () => settings.pageSwipe;
+/** Whether fit-page follows the scroll onto a new page (tablet mode; see the header comment). */
+export const pageAutoFitEnabled = () => settings.pageAutoFit;
 
 /** Whether the mouse gets the finger gestures (Ctrl+double-click = fit, Ctrl+press-and-hold = text stamp). */
 export const mouseGesturesEnabled = () => settings.mouseGestures;
@@ -400,7 +400,7 @@ export function openSettings() {
   select(dialog, "settingsRecovery").value = settings.recovery;
   select(dialog, "settingsOpenFit").value = settings.openFit;
   select(dialog, "settingsLinkFit").value = settings.linkFit;
-  dialog.querySelector<HTMLInputElement>("#settingsPageSwipe")!.checked = settings.pageSwipe;
+  dialog.querySelector<HTMLInputElement>("#settingsPageAutoFit")!.checked = settings.pageAutoFit;
   dialog.querySelector<HTMLInputElement>("#settingsMouseGestures")!.checked = settings.mouseGestures;
   dialog.querySelector<HTMLInputElement>("#settingsPenCrosshair")!.checked = settings.penCrosshair;
   dialog.querySelector<HTMLInputElement>("#settingsPricePerAmount")!.checked = settings.priceTap;
@@ -427,7 +427,7 @@ export function initSettings(hooks?: { onAutoUpdateChange?: () => void; onPriceP
   on("#settingsAutosave", (el) => update({ autosave: el.checked }));
   on("#settingsOnPage", (el) => update({ onPage: el.checked }));
   on("#settingsOnClose", (el) => update({ onClose: el.checked }));
-  on("#settingsPageSwipe", (el) => update({ pageSwipe: el.checked }));
+  on("#settingsPageAutoFit", (el) => update({ pageAutoFit: el.checked }));
   on("#settingsMouseGestures", (el) => update({ mouseGestures: el.checked }));
   on("#settingsPenCrosshair", (el) => update({ penCrosshair: el.checked }));
   on("#settingsPricePerAmount", (el) => {
