@@ -525,6 +525,7 @@ toolbar = createToolbar({
     !dirty ? (savedSinceOpen ? "saved" : "unchanged") : desktop && !needsAutosave ? "autosaved" : "unsaved",
   canSaveAs: () => !!currentId && !busy,
   busy: () => busy,
+  fileName: () => (currentId ? storage.nameOf(currentId) : ""),
 });
 
 window.addEventListener("keydown", (e) => {

@@ -160,6 +160,8 @@ export interface ToolbarHost {
   saveState(): "unchanged" | "saved" | "autosaved" | "unsaved";
   canSaveAs(): boolean;
   busy(): boolean;
+  /** Name of the open file ("" when none); shown at the right end of the minimal bar while fullscreen. */
+  fileName(): string;
 }
 
 export interface Toolbar {
@@ -207,7 +209,14 @@ function tweakBreakpoint(responsive: any, breakpoint: string, change: { hide?: s
   };
 }
 
-const NARROW_HIDDEN = ["opm-m-zoom", "opm-m-pan", "opm-m-highlight", "opm-m-sidebar"];
+const NARROW_HIDDEN = ["opm-m-zoom", "opm-m-pan", "opm-m-highlight", "opm-m-sidebar", "opm-m-filename"];
+
+/** A long file name keeps its start and its ".pdf" end (the bar has no ellipsis for a button's text). */
+function shortName(name: string, max = 48): string {
+  if (name.length <= max) return name;
+  const tail = 12;
+  return `${name.slice(0, max - tail - 1)}…${name.slice(-tail)}`;
+}
 
 /** The Save button per state: its text, icon and colour (undefined = the toolbar's normal colour). */
 const SAVE_LOOK = {
@@ -230,6 +239,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
     const c = commands();
     if (!c) return;
     if (SAVE_LOOK[host.saveState()].label !== saveLabel) registerSave();
+    if (host.fileName() !== fileNameShown) registerFileName();
     // A command's state is re-resolved on every store update; this dispatches an unchanged value.
     c.setDisabledCategories([...c.getDisabledCategories()]);
   }
@@ -260,6 +270,21 @@ export function createToolbar(host: ToolbarHost): Toolbar {
       iconProps: () => ({ primaryColor: SAVE_LOOK[host.saveState()].color }),
       action: () => host.save(),
       disabled: () => !host.canSave(),
+    });
+  }
+
+  /** The open file's name; a command's label is static, so it is re-registered when the name changes. */
+  let fileNameShown = "";
+  function registerFileName() {
+    const name = host.fileName();
+    fileNameShown = name;
+    commands().registerCommand({
+      id: "opm:filename",
+      label: shortName(name) || "–",
+      description: name,
+      action: () => {},
+      // Fullscreen hides the title bar, which is where the name normally shows.
+      visible: () => host.isFullscreen() && !!host.fileName(),
     });
   }
 
@@ -342,6 +367,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
     cmd({ id: "opm:fewer-tools", label: "Basic tools", icon: "opmFewerTools", action: () => showBar("minimal") });
     // The current page, e.g. "3 / 12" (a command's label is static, so it is re-registered on page change).
     cmd({ id: "opm:page", label: "–", action: () => {} });
+    registerFileName();
   }
 
   function trackPage() {
@@ -450,6 +476,7 @@ export function createToolbar(host: ToolbarHost): Toolbar {
       group(
         "opm-m-right",
         [
+          btn("opm-m-filename", "opm:filename", "text"),
           btn("opm-update", "opm:update", "icon-text"),
           btn("opm-fullscreen", "opm:fullscreen"),
           btn("opm-settings", "opm:settings"),
