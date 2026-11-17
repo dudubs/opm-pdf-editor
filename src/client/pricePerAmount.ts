@@ -91,6 +91,16 @@ const cache = new Map<string, Promise<Amount[]>>();
 export function clearAmounts() {
   cache.clear();
   ready.clear();
+  textBoxes.clear();
+}
+
+const textBoxes = new Map<string, AmountRect[]>();
+/**
+ * Boxes of the words written on a page (page's own space), known once its amounts are read: a new price stamp is
+ * put where it covers none of them.
+ */
+export function textBoxesIfReady(docId: string, pageIndex: number): AmountRect[] | undefined {
+  return textBoxes.get(`${docId}:${pageIndex}`);
 }
 
 const ready = new Map<string, Amount[]>();
@@ -108,9 +118,10 @@ export function loadAmounts(engine: any, doc: any, docId: string, pageIndex: num
   let p = cache.get(key);
   if (!p) {
     p = findAmounts(engine, doc, pageIndex).then(
-      (found) => {
-        ready.set(key, found);
-        return found;
+      ({ amounts, words }) => {
+        textBoxes.set(key, words);
+        ready.set(key, amounts);
+        return amounts;
       },
       (err) => {
         cache.delete(key); // try again next time
@@ -122,26 +133,47 @@ export function loadAmounts(engine: any, doc: any, docId: string, pageIndex: num
   return p;
 }
 
-async function findAmounts(engine: any, doc: any, pageIndex: number): Promise<Amount[]> {
+async function findAmounts(
+  engine: any,
+  doc: any,
+  pageIndex: number,
+): Promise<{ amounts: Amount[]; words: AmountRect[] }> {
   const page = doc?.pages?.[pageIndex];
-  if (!page) return [];
+  if (!page) return { amounts: [], words: [] };
   const [runsRes, geoRes] = await Promise.all([
     engine.getPageTextRuns(doc, page).toPromise(),
     engine.getPageGeometry(doc, page).toPromise(),
   ]);
   // Box of every character of the page, by its index in the page text.
   const glyphAt = new Map<number, { x: number; y: number; width: number; height: number }>();
+  // Words of the page: neighbouring characters of a run on the same line, joined into one box.
+  const words: AmountRect[] = [];
   for (const run of geoRes?.runs ?? []) {
+    let word: AmountRect | null = null;
     (run.glyphs ?? []).forEach((g: any, i: number) => {
       if (g.width > 0) {
-        glyphAt.set(run.charStart + i, {
+        const box = {
           x: g.tightX ?? g.x,
           y: g.tightY ?? g.y,
           width: g.tightWidth ?? g.width,
           height: g.tightHeight ?? g.height,
-        });
+        };
+        glyphAt.set(run.charStart + i, box);
+        if (!(box.width > 0 && box.height > 0)) return; // a space: ends nothing by itself, the gap does
+        const near =
+          word &&
+          box.y < word.y + word.height &&
+          box.y + box.height > word.y &&
+          box.x < word.x + word.width + Math.max(word.height, box.height) * 0.6 &&
+          box.x + box.width > word.x - Math.max(word.height, box.height) * 0.6;
+        if (word && near) word = union(word, box);
+        else {
+          if (word) words.push(word);
+          word = { ...box };
+        }
       }
     });
+    if (word) words.push(word);
   }
   const out: Amount[] = [];
   for (const run of runsRes?.runs ?? []) {
@@ -167,7 +199,13 @@ async function findAmounts(engine: any, doc: any, pageIndex: number): Promise<Am
       out.push({ text: amountLabel(m[0]), rect, fontSize });
     }
   }
-  return out;
+  // No character boxes at all (rare): the runs' own boxes stand for the words.
+  if (!words.length)
+    for (const run of runsRes?.runs ?? []) {
+      const r = run.rect;
+      if (r) words.push({ x: r.origin.x, y: r.origin.y, width: r.size.width, height: r.size.height });
+    }
+  return { amounts: out, words };
 }
 
 function union(a: AmountRect, b: AmountRect): AmountRect {

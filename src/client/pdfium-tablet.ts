@@ -29,6 +29,7 @@ import {
   PRICE_KEY,
   priceText,
   promptPrice,
+  textBoxesIfReady,
   type Amount,
   type AmountRect,
   type PriceData,
@@ -1558,6 +1559,92 @@ export function initTablet({
     return Math.hypot(end.x - start.x, end.y - start.y) >= 3 ? { start, end } : null;
   }
 
+  /**
+   * Where a new price stamp of `width` x `height` goes (displayed page points), so that it covers no word of the page
+   * text and no other annotation. Looked for on the amount's own line first (the free gap nearest to the amount, on
+   * the side away from the nearer page edge when both are as near), then on the strips just above and below the
+   * amount, then a line further up or down. Nothing free anywhere near: beside the amount, as before.
+   */
+  function placePrice(
+    pageIndex: number,
+    mBox: PageRect,
+    width: number,
+    height: number,
+    size: number,
+    frame: { width: number; height: number } | null,
+    objs: any[],
+  ): PageRect {
+    const id = docId();
+    const obstacles: PageRect[] = [];
+    for (const w of (id && textBoxesIfReady(id, pageIndex)) || []) obstacles.push(amountBox(pageIndex, w));
+    for (const o of objs) if (o.rect && o.type !== LINK) obstacles.push(displayedRect(pageIndex, o.rect));
+    const M = 2; // white kept around the stamp
+    const pageW = frame?.width ?? Infinity;
+    const pageH = frame?.height ?? Infinity;
+
+    const gap = Math.max(12, size * 1.2); // room for the arrow
+    const cx = mBox.x + mBox.width / 2;
+    const cy = mBox.y + mBox.height / 2;
+    const pref: 1 | -1 = frame && cx > frame.width / 2 ? -1 : 1;
+    // Where the stamp would ideally start on each side of the amount.
+    const wantRight = mBox.x + mBox.width + gap;
+    const wantLeft = mBox.x - gap - width;
+
+    /** The free place on the strip at `y` nearest to the amount, with how far it is from the ideal spot. */
+    const onStrip = (y: number, beside: boolean): { box: PageRect; dist: number } | null => {
+      if (y < 0 || y + height > pageH) return null;
+      // Occupied stretches of the strip, merged, left to right.
+      const busy = obstacles
+        .filter((o) => o.y < y + height + M && o.y + o.height > y - M)
+        .map((o) => [o.x - M, o.x + o.width + M] as [number, number])
+        .sort((p, q) => p[0] - q[0]);
+      const free: [number, number][] = [];
+      let at = 0;
+      for (const [x0, x1] of busy) {
+        if (x0 > at) free.push([at, x0]);
+        at = Math.max(at, x1);
+      }
+      free.push([at, pageW]);
+      let best: { box: PageRect; dist: number } | null = null;
+      for (const [f0, f1] of free) {
+        if (f1 - f0 < width) continue;
+        // On the amount's own line the stamp keeps to one side of it; above or below it may sit right over it.
+        const wants = beside ? [wantRight, wantLeft] : [cx - width / 2, wantRight, wantLeft];
+        for (const want of wants) {
+          let x = Math.min(f1 - width, Math.max(f0, want));
+          if (beside && x < mBox.x + mBox.width && x + width > mBox.x) continue; // would sit on the amount
+          x = Math.max(0, x);
+          const sideBias = (x + width / 2 - cx) * pref < 0 ? 0.5 : 0; // the preferred side wins a tie
+          const dist = Math.abs(x - want) + sideBias;
+          if (!best || dist < best.dist) best = { box: { x, y, width, height }, dist };
+        }
+      }
+      return best;
+    };
+
+    const vgap = Math.max(4, size * 0.4);
+    const strips: { y: number; beside: boolean; penalty: number }[] = [
+      { y: cy - height / 2, beside: true, penalty: 0 },
+      { y: mBox.y - vgap - height, beside: false, penalty: height },
+      { y: mBox.y + mBox.height + vgap, beside: false, penalty: height },
+      { y: mBox.y - vgap - height * 2.2, beside: false, penalty: height * 4 },
+      { y: mBox.y + mBox.height + vgap + height * 1.2, beside: false, penalty: height * 4 },
+    ];
+    let best: { box: PageRect; dist: number } | null = null;
+    for (const st of strips) {
+      const f = onStrip(st.y, st.beside);
+      if (f && (!best || f.dist + st.penalty < best.dist)) best = { box: f.box, dist: f.dist + st.penalty };
+    }
+    if (best) return best.box;
+    plog("no free place for the price: it goes beside the amount");
+    const box: PageRect = { x: pref > 0 ? wantRight : wantLeft, y: cy - height / 2, width, height };
+    if (frame) {
+      box.x = Math.max(0, Math.min(frame.width - width, box.x));
+      box.y = Math.max(0, Math.min(frame.height - height, box.y));
+    }
+    return box;
+  }
+
   /** Opens the price form for an amount and applies the answer (new price, change, or delete). */
   async function editPrice(
     pageIndex: number,
@@ -1600,25 +1687,7 @@ export function initTablet({
       const was = displayedRect(pageIndex, current.rect); // stays where the user put it (centred on the same point)
       box = { x: was.x + was.width / 2 - width / 2, y: was.y + was.height / 2 - height / 2, width, height };
     } else {
-      // On the same line as the amount, on the side with more room: an amount in the left half of the page gets its
-      // price on its right, one in the right half on its left (so the stamp stays on the page, away from the edge).
-      // No room on that side: the other one.
-      const gap = Math.max(12, style.size * 1.2); // room for the arrow
-      const cy = mBox.y + mBox.height / 2;
-      const at = (dir: 1 | -1): PageRect => ({
-        x: dir > 0 ? mBox.x + mBox.width + gap : mBox.x - gap - width,
-        y: cy - height / 2,
-        width,
-        height,
-      });
-      const fits = (b: PageRect) => !frame || (b.x >= 0 && b.x + b.width <= frame.width);
-      const pref: 1 | -1 = frame && mBox.x + mBox.width / 2 > frame.width / 2 ? -1 : 1;
-      box = at(pref);
-      if (!fits(box) && fits(at(-pref as 1 | -1))) box = at(-pref as 1 | -1);
-      if (frame) {
-        box.x = Math.max(0, Math.min(frame.width - width, box.x));
-        box.y = Math.max(0, Math.min(frame.height - height, box.y));
-      }
+      box = placePrice(pageIndex, mBox, width, height, style.size, frame, objs);
     }
     const { rect, imageData } = uprightStamp(pageIndex, box, canvas);
     if (current) a.deleteAnnotation(pageIndex, current.id);
