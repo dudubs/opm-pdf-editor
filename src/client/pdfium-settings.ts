@@ -13,7 +13,7 @@
 //   pageAutoFit tablet mode: in fit-page, when scrolling stops on another page, that page is fitted too (default on)
 //   mouseGestures  the finger gestures also work with the mouse: Ctrl+double-click toggles fit, Ctrl+press-and-hold stamps text
 //   penCrosshair  show the "+" cursor while a pen hovers over the page with a drawing tool active (default off)
-//   priceTap        tablet mode: a finger tap on an "x12" amount in the page text opens a small Hebrew price form (default on; can be turned off)
+//   priceTap        a finger tap (tablet mode) or mouse click on an "x12" amount in the page text opens a small Hebrew price form (default on; can be turned off)
 //   pasteAt   where Ctrl+V puts copied annotations: at the mouse, at their original position, or centred in the view
 //   openIn    desktop: what opening another PDF from Explorer does while the app runs: replace the file in the current window
 //             ("single", default) or open it in a new window ("multi"; the first four windows split the screen, see tiling.rs)
@@ -58,7 +58,7 @@ interface Settings {
   mouseGestures: boolean;
   /** Pen hovering over the page shows the drawing tool's "+" cursor; off hides it (default). */
   penCrosshair: boolean;
-  /** Tablet mode: a finger tap on an "x12" amount opens the price form (price_per_amount); default off. */
+  /** A finger tap (tablet mode) or mouse click on an "x12" amount opens the price form (price_per_amount); default on. */
   priceTap: boolean;
   /** Where pasted annotations land (Ctrl+V): under the mouse, at the position they were copied from, or in the middle of the view. */
   pasteAt: PasteAt;
@@ -145,7 +145,7 @@ export const mouseGesturesEnabled = () => settings.mouseGestures;
 /** Whether the pen shows the "+" (crosshair) cursor while hovering with a drawing tool. */
 export const penCrosshairEnabled = () => settings.penCrosshair;
 
-/** Whether a finger tap on an "x12" amount opens the price form (tablet mode only; see the header comment). */
+/** Whether a finger tap (tablet mode) or mouse click on an "x12" amount opens the price form. */
 export const pricePerAmountEnabled = () => settings.priceTap;
 
 /** Where pasted annotations are placed (see the header comment). */

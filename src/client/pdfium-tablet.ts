@@ -955,7 +955,30 @@ export function initTablet({
   }
   const keepSelection = (ev: Event) => ev.preventDefault();
 
+  // price_per_amount with the mouse: a plain click (no drag, no Ctrl) on an amount opens the price form, when the
+  // mouse does not draw (pointer / pan tool, or tablet mode). A price stamp itself is re-edited by double-click.
+  let mouseClick: { id: number; x: number; y: number; t: number } | null = null;
+  function mouseClickPrice(e: PointerEvent) {
+    if (e.type === "pointerdown") {
+      const tool = activeToolId();
+      const free = !erasing && (tool === null || tablet);
+      mouseClick =
+        e.button === 0 && e.isPrimary && !e.ctrlKey && !e.shiftKey && free && !isAnnotationTarget(e)
+          ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp }
+          : null;
+      return;
+    }
+    if (!mouseClick || mouseClick.id !== e.pointerId || e.type === "pointermove") return;
+    const c = mouseClick;
+    mouseClick = null;
+    if (e.type !== "pointerup" || area) return;
+    if (e.timeStamp - c.t > 600 || Math.hypot(e.clientX - c.x, e.clientY - c.y) > 4) return;
+    if (window.getSelection()?.toString()) return; // the click ended a text selection
+    priceTapAt(e.clientX, e.clientY, true);
+  }
+
   function onMouse(e: PointerEvent) {
+    mouseClickPrice(e);
     if (e.type === "pointerdown") {
       cancelMouseHold();
       if (e.button !== 0 || !e.isPrimary || !e.ctrlKey || !mouseGesturesOn() || isAnnotationTarget(e)) return;
@@ -1011,7 +1034,7 @@ export function initTablet({
       lastDownType = e.pointerType;
       plog(
         `pointerdown type=${e.pointerType} tablet=${tablet} textArmed=${textArmed}` +
-          (e.pointerType === "touch" ? "" : " (only a finger touch opens the price form)"),
+          (e.pointerType === "pen" ? " (a pen does not open the price form)" : ""),
       );
     }
     if (e.pointerType === "mouse") lastMouse = { x: e.clientX, y: e.clientY };
@@ -1425,6 +1448,7 @@ export function initTablet({
   let engine: any = null;
   const PRICE_COLOR = "#dc2626";
   const PRICE_TAP_SLOP_PX = 12; // on screen: a finger is fatter than a word
+  const PRICE_CLICK_SLOP_PX = 3; // the mouse is precise
   const ARROW_WIDTH = 1.5; // page units
   const TIP_GAP = 3; // the arrow stops this far from the amount's text
   const newAnnotationId = () => `opm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`; // randomUUID needs https
@@ -1458,9 +1482,12 @@ export function initTablet({
   const sameAmount = (a: { text: string; rect: AmountRect }, b: { text: string; rect: AmountRect }) =>
     a.text === b.text && Math.abs(a.rect.x - b.rect.x) < 2 && Math.abs(a.rect.y - b.rect.y) < 2;
 
-  /** Finger tap at a client point: on a price stamp or an amount it opens the form and returns true. */
-  function priceTapAt(clientX: number, clientY: number): boolean {
-    if (!tablet || !pricePerAmountEnabled()) {
+  /**
+   * Finger tap at a client point: on a price stamp or an amount it opens the form and returns true. A mouse click
+   * (`mouse`) works in and out of tablet mode, only on amounts (a click on a stamp selects it; double-click edits).
+   */
+  function priceTapAt(clientX: number, clientY: number, mouse = false): boolean {
+    if ((!tablet && !mouse) || !pricePerAmountEnabled()) {
       plog(`tap ignored: tablet=${tablet} setting=${pricePerAmountEnabled()}`);
       return false;
     }
@@ -1471,12 +1498,12 @@ export function initTablet({
       plog(`tap ignored: annotations=${!!a} docId=${id} pointOnPage=${!!p}`);
       return false;
     }
-    const slop = PRICE_TAP_SLOP_PX / p.zoom;
+    const slop = (mouse ? PRICE_CLICK_SLOP_PX : PRICE_TAP_SLOP_PX) / p.zoom;
     const hit = (r: PageRect) =>
       p.x >= r.x - slop && p.x <= r.x + r.width + slop && p.y >= r.y - slop && p.y <= r.y + r.height + slop;
     const objs: any[] = (a.getAnnotations({ pageIndex: p.pageIndex }) as any[]).map((t) => t.object);
     const priced = (o: any) => o.type === STAMP && priceDataOf(o);
-    const stamp = objs.find((o) => priced(o) && hit(displayedRect(p.pageIndex, o.rect)));
+    const stamp = mouse ? null : objs.find((o) => priced(o) && hit(displayedRect(p.pageIndex, o.rect)));
     if (stamp) {
       plog(`tap on price stamp ${stamp.id}`);
       void editPrice(p.pageIndex, priceDataOf(stamp)!.amount, stamp);
