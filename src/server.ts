@@ -11,6 +11,72 @@ const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_MB ?? 200) * 1024 * 1024;
 await mkdir(DATA_DIR, { recursive: true });
 
 const json = (data: unknown, status = 200) => Response.json(data, { status });
+
+// ---------- dev live reload (DEV_RELOAD=1, set by `bun run dev`) ----------
+// scripts/build.ts writes PUBLIC_DIR/.build-id after every successful build; open pages listen on
+// /__dev/events and reload when it changes (or ask first when the page has unsaved edits).
+const DEV_RELOAD = process.env.DEV_RELOAD === "1";
+const BUILD_ID_FILE = join(PUBLIC_DIR, ".build-id");
+const readBuildId = async () => (await Bun.file(BUILD_ID_FILE).text().catch(() => "")).trim();
+const devClients = new Set<ReadableStreamDefaultController<string>>();
+let buildId = DEV_RELOAD ? await readBuildId() : "";
+if (DEV_RELOAD) {
+  setInterval(async () => {
+    const id = await readBuildId();
+    if (!id || id === buildId) return;
+    buildId = id;
+    for (const c of devClients) {
+      try {
+        c.enqueue(`data: ${id}\n\n`);
+      } catch {
+        devClients.delete(c);
+      }
+    }
+  }, 300);
+  // Keep the event streams under Bun's idle timeout (10 s).
+  setInterval(() => {
+    for (const c of devClients) {
+      try {
+        c.enqueue(": ping\n\n");
+      } catch {
+        devClients.delete(c);
+      }
+    }
+  }, 5000);
+}
+function devEvents(req: Request): Response {
+  let ctrl!: ReadableStreamDefaultController<string>;
+  const stream = new ReadableStream<string>({
+    start(c) {
+      ctrl = c;
+      devClients.add(c);
+      c.enqueue(`retry: 500\ndata: ${buildId}\n\n`);
+    },
+    cancel() {
+      devClients.delete(ctrl);
+    },
+  });
+  req.signal.addEventListener("abort", () => devClients.delete(ctrl));
+  return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
+}
+// The first build id a page sees is its own; a different one later (new event, or after the server
+// restarted) means a newer client build. The title starts with "• " while there are unsaved edits.
+const DEV_RELOAD_SCRIPT = `<script>(() => {
+  let mine = null, banner = null;
+  const es = new EventSource("/__dev/events");
+  es.onmessage = (e) => {
+    if (!e.data) return;
+    if (mine === null) return void (mine = e.data);
+    if (e.data === mine) return;
+    if (!document.title.startsWith("\u2022 ")) return location.reload();
+    if (banner) return;
+    banner = document.createElement("button");
+    banner.textContent = "New build \u2014 click to reload (unsaved edits will be lost)";
+    banner.style.cssText = "position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:2147483647;padding:8px 14px;border:0;border-radius:6px;background:#b45309;color:#fff;font:14px system-ui;cursor:pointer;box-shadow:0 2px 8px #0005";
+    banner.onclick = () => location.reload();
+    document.body.append(banner);
+  };
+})();</script>`;
 const error = (status: number, message: string) => json({ error: message }, status);
 
 /** Validate a user-supplied file name: a plain `*.pdf` basename, no path parts. */
@@ -218,6 +284,10 @@ async function serveStatic(pathname: string): Promise<Response> {
   if (full !== PUBLIC_DIR && !full.startsWith(PUBLIC_DIR + sep)) return error(403, "Forbidden");
   const file = Bun.file(full);
   if (!(await file.exists())) return error(404, "Not found");
+  if (DEV_RELOAD && full.endsWith(".html")) {
+    const html = (await file.text()).replace("</body>", `${DEV_RELOAD_SCRIPT}</body>`);
+    return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" } });
+  }
   // Revalidate on every load so a rebuilt main.js is never served stale from the browser cache.
   return new Response(file, { headers: { "Cache-Control": "no-cache" } });
 }
@@ -229,7 +299,8 @@ const server = Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     try {
-      if (url.pathname === "/health") return json({ ok: true });
+      if (url.pathname === "/health") return json({ ok: true, dev: DEV_RELOAD, root: process.cwd(), port: PORT });
+      if (DEV_RELOAD && url.pathname === "/__dev/events") return devEvents(req);
       if (url.pathname.startsWith("/api/")) return await handleApi(req, url);
       if (req.method !== "GET" && req.method !== "HEAD") return error(405, "Method not allowed");
       if (url.pathname === "/download" || url.pathname.startsWith("/download/")) return await handleDownload(url.pathname);

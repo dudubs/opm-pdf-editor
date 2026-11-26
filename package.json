@@ -9,6 +9,7 @@
     "build:desktop": "bun run scripts/build.ts --desktop",
     "start": "bun run src/server.ts",
     "dev": "bun run scripts/dev.ts",
+    "dev:up": "bash scripts/dev-up.sh",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
     "tauri:build:win": "bash scripts/tauri-win-native.sh",

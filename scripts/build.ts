@@ -44,6 +44,9 @@ if (!desktop) {
 await cp(join(root, "src", "client", "pdfium.html"), join(out, "pdfium.html"));
 await cp(join(root, "src", "client", "speech-test.html"), join(out, "speech-test.html"));
 
+// Dev live reload: the server watches this file and tells open pages to reload.
+if (!desktop) await Bun.write(join(out, ".build-id"), `${Date.now()}\n`);
+
 if (clientOnly) {
   console.log("Client rebuilt");
   process.exit(0);
