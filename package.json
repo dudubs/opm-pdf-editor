@@ -14,7 +14,8 @@
     "tauri": "tauri",
     "tauri:build:win": "bash scripts/tauri-win-native.sh",
     "tauri:run:win": "bash scripts/tauri-run-win.sh",
-    "tauri:build:win:cross": "bash scripts/tauri-win-build.sh"
+    "tauri:build:win:cross": "bash scripts/tauri-win-build.sh",
+    "deploy": "bash scripts/deploy-malamute.sh"
   },
   "dependencies": {
     "@embedpdf/fonts-arabic": "^1.0.0",
