@@ -7,8 +7,10 @@ const PUBLIC_DIR = resolve(process.env.PUBLIC_DIR ?? "./dist/public");
 /** Installable builds (the Windows .exe), served under /download/. Filled by `bun run tauri:build:win`. */
 const DOWNLOAD_DIR = resolve(process.env.DOWNLOAD_DIR ?? "./downloads");
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_MB ?? 200) * 1024 * 1024;
+/** UPDATES_ONLY=1: the LAN update server on malamute. Serves only /health, /api/app-version and /download (the exe). */
+const UPDATES_ONLY = process.env.UPDATES_ONLY === "1";
 
-await mkdir(DATA_DIR, { recursive: true });
+if (!UPDATES_ONLY) await mkdir(DATA_DIR, { recursive: true });
 
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 
@@ -299,7 +301,10 @@ const server = Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     try {
-      if (url.pathname === "/health") return json({ ok: true, dev: DEV_RELOAD, root: process.cwd(), port: PORT });
+      if (url.pathname === "/health") return json({ ok: true, dev: DEV_RELOAD, updatesOnly: UPDATES_ONLY, root: process.cwd(), port: PORT });
+      if (UPDATES_ONLY && url.pathname === "/api/app-version") return await handleAppVersion(req);
+      if (UPDATES_ONLY && req.method !== "GET" && req.method !== "HEAD") return error(405, "Method not allowed");
+      if (UPDATES_ONLY && !(url.pathname === "/download" || url.pathname.startsWith("/download/"))) return error(404, "Not found");
       if (DEV_RELOAD && url.pathname === "/__dev/events") return devEvents(req);
       if (url.pathname.startsWith("/api/")) return await handleApi(req, url);
       if (req.method !== "GET" && req.method !== "HEAD") return error(405, "Method not allowed");
@@ -312,4 +317,8 @@ const server = Bun.serve({
   },
 });
 
-console.log(`PDF editor listening on http://${server.hostname}:${server.port}  (data: ${DATA_DIR})`);
+console.log(
+  UPDATES_ONLY
+    ? `Update server listening on http://${server.hostname}:${server.port}  (downloads: ${DOWNLOAD_DIR})`
+    : `PDF editor listening on http://${server.hostname}:${server.port}  (data: ${DATA_DIR})`,
+);

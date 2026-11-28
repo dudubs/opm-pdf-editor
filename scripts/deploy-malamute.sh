@@ -51,5 +51,7 @@ export PATH="\$HOME/.bun/bin:\$PATH"
 bun install --frozen-lockfile >/dev/null </dev/null
 BUNDLE=${BUNDLE:-none} bun run tauri:build:win </dev/null
 echo; echo "Deployed: \$(git log --oneline -1)"; sha256sum downloads/opm-pdf-editor.exe
+# The LAN update server (systemd user unit, UPDATES_ONLY=1 src/server.ts) runs from this checkout.
+systemctl --user restart opm-update-server 2>/dev/null && sleep 1 || true
 curl -fsS --max-time 2 http://127.0.0.1:3000/api/app-version && echo || echo "warning: no server on malamute :3000, so the updater and /download will not see it"
 EOF
