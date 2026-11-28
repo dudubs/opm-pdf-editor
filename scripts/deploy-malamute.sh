@@ -47,8 +47,9 @@ git bundle verify -q /tmp/opm-deploy.bundle
 git fetch -q /tmp/opm-deploy.bundle refs/deploy/tmp
 git -c advice.detachedHead=false checkout -q -f --detach $sha
 export PATH="\$HOME/.bun/bin:\$PATH"
-bun install --frozen-lockfile >/dev/null
-BUNDLE=${BUNDLE:-none} bun run tauri:build:win
+# </dev/null: this script arrives on stdin, and powershell.exe would swallow the rest of it.
+bun install --frozen-lockfile >/dev/null </dev/null
+BUNDLE=${BUNDLE:-none} bun run tauri:build:win </dev/null
 echo; echo "Deployed: \$(git log --oneline -1)"; sha256sum downloads/opm-pdf-editor.exe
 curl -fsS --max-time 2 http://127.0.0.1:3000/api/app-version && echo || echo "warning: no server on malamute :3000, so the updater and /download will not see it"
 EOF
