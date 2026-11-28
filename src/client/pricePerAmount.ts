@@ -5,6 +5,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { KIND_X_AMOUNT, clearOpm, loadOpm, toPageRect, usesXAmount } from "./opmProtocol";
 import { withTextDir } from "./textStamp";
 
 /**
@@ -35,6 +36,8 @@ export interface Amount {
   rect: AmountRect;
   /** Font size of the text it is written in, in points. */
   fontSize: number;
+  /** Id of the OPM protocol area this amount comes from (absent for amounts found in the page text). */
+  areaId?: string;
 }
 
 /** What a price stamp remembers (stored in its `custom` data, so it survives save and reload). */
@@ -44,6 +47,8 @@ export interface PriceData {
   amount: { text: string; rect: AmountRect };
   /** Id of the arrow annotation that points from the stamp to the amount. */
   arrowId: string;
+  /** Id of the OPM protocol area the price answers; the editor writes it back into the file's OPM key. */
+  areaId?: string;
 }
 
 /** Key of PriceData inside a stamp's `custom`; the arrow carries the stamp's id under ARROW_KEY. */
@@ -80,6 +85,7 @@ export function priceDataOf(annotation: { custom?: any }): PriceData | null {
     price: d.price,
     amount: { text: d.amount.text, rect: { x: r.x, y: r.y, width: r.width, height: r.height } },
     arrowId: typeof d.arrowId === "string" ? d.arrowId : "",
+    ...(typeof d.areaId === "string" && d.areaId ? { areaId: d.areaId } : {}),
   };
 }
 
@@ -92,6 +98,7 @@ export function clearAmounts() {
   cache.clear();
   ready.clear();
   textBoxes.clear();
+  clearOpm();
 }
 
 const textBoxes = new Map<string, AmountRect[]>();
@@ -117,7 +124,7 @@ export function loadAmounts(engine: any, doc: any, docId: string, pageIndex: num
   const key = `${docId}:${pageIndex}`;
   let p = cache.get(key);
   if (!p) {
-    p = findAmounts(engine, doc, pageIndex).then(
+    p = findAmounts(engine, doc, docId, pageIndex).then(
       ({ amounts, words }) => {
         textBoxes.set(key, words);
         ready.set(key, amounts);
@@ -136,10 +143,14 @@ export function loadAmounts(engine: any, doc: any, docId: string, pageIndex: num
 async function findAmounts(
   engine: any,
   doc: any,
+  docId: string,
   pageIndex: number,
 ): Promise<{ amounts: Amount[]; words: AmountRect[] }> {
   const page = doc?.pages?.[pageIndex];
   if (!page) return { amounts: [], words: [] };
+  // A file whose OPM key has x-amount areas says itself where its amounts are: no text search for it.
+  const opm = await loadOpm(engine, doc, docId);
+  const areas = usesXAmount(opm) ? opm!.areas.filter((a) => a.kind === KIND_X_AMOUNT && a.page === pageIndex) : null;
   const [runsRes, geoRes] = await Promise.all([
     engine.getPageTextRuns(doc, page).toPromise(),
     engine.getPageGeometry(doc, page).toPromise(),
@@ -176,7 +187,13 @@ async function findAmounts(
     if (word) words.push(word);
   }
   const out: Amount[] = [];
-  for (const run of runsRes?.runs ?? []) {
+  for (const a of areas ?? []) {
+    const rect = toPageRect(a.rect, page.size.height);
+    const amount = a.data?.amount;
+    const text = typeof a.data?.text === "string" && a.data.text ? a.data.text : `x${isFinite(amount) ? amount : ""}`;
+    out.push({ text, rect, fontSize: Math.round((rect.height / 1.15) * 10) / 10, areaId: a.id });
+  }
+  for (const run of areas ? [] : (runsRes?.runs ?? [])) {
     const text: string = run.text ?? "";
     AMOUNT_RE.lastIndex = 0;
     for (let m = AMOUNT_RE.exec(text); m; m = AMOUNT_RE.exec(text)) {
