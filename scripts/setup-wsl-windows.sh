@@ -46,7 +46,6 @@ fi
 cat <<'EOF'
 
 Done. Next:
-  1. bun run build:pdfjs        (once; needs Docker)
-  2. bun run tauri:build:win    (first build is slow; close heavy apps)
-  3. bun run tauri:run:win      (copy + launch the .exe on Windows)
+  1. bun run tauri:build:win    (first build is slow; close heavy apps)
+  2. bun run tauri:run:win      (copy + launch the .exe on Windows)
 EOF

@@ -1,7 +1,7 @@
 /**
  * Where PDFs live. The browser build talks to the Bun server's `/api/files`
  * library; the Tauri (desktop) build opens/saves files anywhere on disk through
- * native dialogs. `main.ts` only depends on the `Storage` shape below.
+ * native dialogs. The editor only depends on the `Storage` shape below.
  */
 
 export interface FileEntry {
@@ -13,7 +13,7 @@ export interface FileEntry {
   modified?: string;
 }
 
-/** What to hand to pdf.js `getDocument`. */
+/** Where to read a PDF from: a URL (web) or its bytes (desktop). */
 export type PdfSource = { url: string } | { data: Uint8Array };
 
 interface StorageBase {

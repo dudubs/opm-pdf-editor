@@ -4,7 +4,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:pdfjs": "docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v \"$PWD/vendor/pdfjs:/pdfjs\" -w /pdfjs node:24 sh -c \"npm ci --ignore-scripts --no-audit --no-fund && ./node_modules/.bin/gulp dist\"",
     "build": "bun run scripts/build.ts",
     "build:desktop": "bun run scripts/build.ts --desktop",
     "start": "bun run src/server.ts",
@@ -24,8 +23,7 @@
     "@embedpdf/snippet": "^2.15.1",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2",
-    "@tauri-apps/plugin-fs": "^2",
-    "pdfjs-dist": "file:vendor/pdfjs/build/dist"
+    "@tauri-apps/plugin-fs": "^2"
   },
   "devDependencies": {
     "@types/bun": "latest",

@@ -1,4 +1,4 @@
-// Tablet mode for the PDFium (EmbedPDF) editor — same behaviour as the pdf.js editor's tablet mode:
+// Tablet mode for the PDFium (EmbedPDF) editor:
 //   pen    draws ink; barrel button / eraser end erases the strokes it touches while held
 //   finger scrolls (one finger; when the scroll stops on another page while in fit-page, that page is fitted - preference pageAutoFit), a tap on a PDF link follows it, pinch-zooms (EmbedPDF's own gesture), double-tap toggles fit-page /
 //          fit-width, a long press starts a text stamp: lift without moving for text centred on that point at the
@@ -51,7 +51,7 @@ import {
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-const TABLET_KEY = "tabletMode"; // shared with the pdf.js editor
+const TABLET_KEY = "tabletMode";
 const BARREL_BUTTONS = 2 | 32; // barrel button, pen eraser end
 const INK = 15; // PdfAnnotationSubtype.INK
 const STAMP = 13; // PdfAnnotationSubtype.STAMP

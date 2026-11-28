@@ -15,7 +15,6 @@ CPU_QUOTA="${CPU_QUOTA:-200%}"
 for tool in bun cargo cargo-xwin makensis; do
   command -v "$tool" >/dev/null || { echo "Missing '$tool'. Run scripts/setup-wsl-windows.sh first." >&2; exit 1; }
 done
-[ -d vendor/pdfjs/build/dist ] || { echo "Missing vendor/pdfjs/build/dist. Run 'bun run build:pdfjs' first." >&2; exit 1; }
 
 cmd=(bun --bun run tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --no-bundle "$@")
 low=(nice -n 19 ionice -c3)

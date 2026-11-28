@@ -1,6 +1,5 @@
 // Text stamps: a real DOM text dialog + text -> PNG rendering.
-// The stamp itself is created in main.ts; the source text travels with the annotation
-// (/OPMText in the PDF, see the pdf.js fork) so it can be edited later.
+// The stamp itself is created by the PDFium editor (pdfium-tablet.ts).
 
 import { attachDictation, dictationSupported } from "./speech";
 
@@ -11,13 +10,6 @@ const RENDER_SCALE = 4;
 const PADDING = 4;
 const LINE_HEIGHT = 1.25;
 const FONT_FAMILY = "system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Noto Sans Hebrew', sans-serif";
-
-export interface RenderedText {
-  file: File;
-  /** Size of the image in page units. */
-  width: number;
-  height: number;
-}
 
 /** Colour and size of a text stamp. The size is in page units and only applies to stamps sized to their text. */
 export interface TextStyle {
@@ -254,19 +246,6 @@ export function renderTextToCanvas(
   return { canvas, width: canvas.width / RENDER_SCALE, height: canvas.height / RENDER_SCALE };
 }
 
-export async function renderTextToFile(text: string): Promise<RenderedText> {
-  const { canvas, width, height } = renderTextToCanvas(text);
-  const blob = await new Promise<Blob>((resolve, reject) =>
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/png"),
-  );
-  // Unique name: pdf.js caches bitmaps by name/size/lastModified.
-  const file = new File([blob], `text-${Date.now()}-${Math.random().toString(36).slice(2)}.png`, {
-    type: "image/png",
-    lastModified: Date.now(),
-  });
-  return { file, width, height };
-}
-
 let openDialog: HTMLDialogElement | null = null;
 
 export interface PromptOptions {
@@ -453,12 +432,4 @@ export function promptTextEx(initialStored = "", opts: PromptOptions = {}): Prom
     textarea.focus();
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
   });
-}
-
-/**
- * Opens the text dialog. `initial` is the stored text (may start with a direction mark).
- * Resolves with the stored text (trimmed, direction mark included), or null if cancelled / empty.
- */
-export async function promptText(initialStored = ""): Promise<string | null> {
-  return (await promptTextEx(initialStored)).result;
 }

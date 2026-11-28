@@ -134,7 +134,7 @@ async function listFiles() {
   return files.sort((a, b) => b.modified.localeCompare(a.modified));
 }
 
-/** Client input-debug events (see src/client/debug.ts); appended to a size-capped local log. */
+/** Client debug events (POST /api/debug-log, e.g. the price-per-amount trace in pdfium-tablet.ts); appended to a size-capped local log. */
 const DEBUG_LOG = resolve(process.env.DEBUG_LOG ?? join(DATA_DIR, "debug-events.log"));
 const DEBUG_LOG_MAX_BYTES = 5 * 1024 * 1024;
 
@@ -278,7 +278,7 @@ async function serveStatic(pathname: string): Promise<Response> {
   } catch {
     return error(400, "Bad path");
   }
-  // The PDFium editor is the app; the frozen pdf.js one stays reachable at /index.html.
+  // The PDFium editor is the app.
   if (rel === sep || rel === "/") return new Response(null, { status: 302, headers: { Location: "/pdfium.html" } });
   const full = resolve(join(PUBLIC_DIR, rel));
   if (full !== PUBLIC_DIR && !full.startsWith(PUBLIC_DIR + sep)) return error(403, "Forbidden");
@@ -288,7 +288,7 @@ async function serveStatic(pathname: string): Promise<Response> {
     const html = (await file.text()).replace("</body>", `${DEV_RELOAD_SCRIPT}</body>`);
     return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" } });
   }
-  // Revalidate on every load so a rebuilt main.js is never served stale from the browser cache.
+  // Revalidate on every load so a rebuilt bundle is never served stale from the browser cache.
   return new Response(file, { headers: { "Cache-Control": "no-cache" } });
 }
 
