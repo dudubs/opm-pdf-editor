@@ -34,6 +34,7 @@ import {
   type AmountRect,
   type PriceData,
 } from "./pricePerAmount";
+import { KIND_X_AMOUNT, loadOpm, writeResults } from "./opmProtocol";
 import { shortcutKey } from "./shortcut-key";
 import {
   DEFAULT_TEXT_STYLE,
@@ -132,6 +133,8 @@ export interface TabletController {
   toggleText(): void;
   /** price_per_amount: (re)reads the amounts of the open document's pages; call after the preference is switched. */
   warmPrices(): void;
+  /** OPM protocol: writes the prices of the document's stamps into its OPM key; call right before the file is saved. */
+  opmResultsBeforeSave(): Promise<void>;
 }
 
 export function initTablet({
@@ -1546,10 +1549,34 @@ export function initTablet({
     plog(`tap hit amount ${found.text}`);
     const existing = objs.find((o) => {
       const d = o.type === STAMP ? priceDataOf(o) : null;
-      return !!d && sameAmount(d.amount, found);
+      if (!d) return false;
+      return found.areaId ? d.areaId === found.areaId : !d.areaId && sameAmount(d.amount, found);
     });
     void editPrice(p.pageIndex, found, existing, found.fontSize);
     return true;
+  }
+
+  /**
+   * OPM protocol: the price of every x-amount area is the price stamp that answers it (none: no result), so the
+   * results are rebuilt from the stamps right before saving; undo, deleting a stamp by hand and re-edits stay in step.
+   */
+  async function opmResultsBeforeSave() {
+    const id = docId();
+    const doc = caps?.docs.getActiveDocument?.();
+    const a = annScope();
+    if (!engine || !id || !doc?.pages || !a) return;
+    const opm = await loadOpm(engine, doc, id);
+    if (!opm) return;
+    const results = new Map<string, any | null>();
+    for (const area of opm.areas) if (area.kind === KIND_X_AMOUNT) results.set(area.id, null);
+    if (!results.size) return;
+    for (let i = 0; i < doc.pages.length; i++) {
+      for (const t of a.getAnnotations({ pageIndex: i }) as any[]) {
+        const d = t.object?.type === STAMP ? priceDataOf(t.object) : null;
+        if (d?.areaId && results.has(d.areaId)) results.set(d.areaId, { mode: d.mode, price: d.price });
+      }
+    }
+    await writeResults(engine, doc, id, results);
   }
 
   /** The arrows that belong to a price stamp. */
@@ -1695,7 +1722,7 @@ export function initTablet({
   /** Opens the price form for an amount and applies the answer (new price, change, or delete). */
   async function editPrice(
     pageIndex: number,
-    amount: { text: string; rect: AmountRect },
+    amount: { text: string; rect: AmountRect; areaId?: string },
     existing?: any,
     fontSize?: number,
   ) {
@@ -1758,7 +1785,14 @@ export function initTablet({
     if (current) a.deleteAnnotation(pageIndex, current.id);
     const stampId = newAnnotationId();
     const arrowId = newAnnotationId();
-    const data: PriceData = { mode: r.mode, price: r.price, amount: { text: amount.text, rect: amount.rect }, arrowId };
+    const areaId = amount.areaId ?? old?.areaId;
+    const data: PriceData = {
+      mode: r.mode,
+      price: r.price,
+      amount: { text: amount.text, rect: amount.rect },
+      arrowId,
+      ...(areaId ? { areaId } : {}),
+    };
     a.createAnnotation(
       pageIndex,
       {
@@ -2100,5 +2134,6 @@ export function initTablet({
     isTextArmed: () => textArmed,
     toggleText: () => setTextArmed(!textArmed),
     warmPrices: () => (pricePerAmountEnabled() ? warmPrices() : clearAmounts()),
+    opmResultsBeforeSave,
   };
 }

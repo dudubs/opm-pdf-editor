@@ -326,6 +326,7 @@ async function exportBytes(): Promise<Uint8Array> {
   const exporter = reg.getPlugin("export")?.provides?.();
   if (!docId || !exporter) throw new Error("Document is not ready");
   await ann?.forDocument(docId).commit().toPromise();
+  await tablet.opmResultsBeforeSave().catch((err) => console.warn("OPM results not written:", err));
   const buffer: ArrayBuffer = await exporter.forDocument(docId).saveAsCopy().toPromise();
   return new Uint8Array(buffer);
 }
