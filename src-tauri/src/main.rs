@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_fs::FsExt;
 
+mod sysfonts;
 mod tiling;
 
 use tiling::{LaunchPaths, Windows};
@@ -999,6 +1000,12 @@ fn main() {
             let paths = pdf_paths(app, argv.into_iter().skip(1), Some(Path::new(&cwd)));
             tiling::activate(app, paths);
         }))
+        // Installed fonts for PDFium (PDFs that name a font without embedding it). Async: indexing the
+        // font folders the first time must not hold up the webview.
+        .register_asynchronous_uri_scheme_protocol("sysfont", |_ctx, request, responder| {
+            let path = request.uri().path().to_owned();
+            std::thread::spawn(move || responder.respond(sysfonts::respond(&path)));
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         // Must come after the fs plugin: persists the scope that dialogs grant.

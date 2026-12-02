@@ -33,6 +33,34 @@ const asset = (path: string) => new URL(`/embedpdf/${path}`, location.href).href
 const variants = (dir: string, files: FontFile[]) =>
   files.map((f) => ({ url: asset(`fonts/${dir}/${f.file}`), weight: f.weight, italic: f.italic }));
 
+/**
+ * Fonts installed on the machine (desktop only), for PDFs that name a font without embedding it. Such a
+ * PDF often addresses glyphs by number (Identity-H, as Office writes it), which only the real font file
+ * turns into the right letters; a Noto fallback prints gibberish. The Tauri `sysfont` protocol lists them
+ * (normalized name -> file number) and serves the files; our patch to EmbedPDF's worker (scripts/build.ts)
+ * looks a requested face up here before falling back to the Noto fonts above.
+ */
+interface SystemFonts {
+  base: string;
+  index: Record<string, number>;
+}
+let systemFonts: SystemFonts | null = null;
+
+async function loadSystemFonts(): Promise<void> {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  try {
+    const { convertFileSrc } = await import("@tauri-apps/api/core");
+    const base = convertFileSrc("", "sysfont");
+    const res = await fetch(`${base}index.json`);
+    if (res.ok) systemFonts = { base, index: await res.json() };
+  } catch (err) {
+    console.warn("System fonts unavailable", err);
+  }
+}
+
+/** Resolves once the installed-font list is known (or not available); wait for it before a viewer starts. */
+export const systemFontsReady: Promise<void> = loadSystemFonts();
+
 export function viewerConfig() {
   return {
     worker: true,
@@ -46,6 +74,7 @@ export function viewerConfig() {
         [CHARSET.GREEK]: variants("latin", NOTO_SANS),
         [CHARSET.VIETNAMESE]: variants("latin", NOTO_SANS),
       },
+      systemFonts,
     },
     // null = no Google Fonts stylesheet; the UI uses the system font stack.
     fonts: { ui: null, signature: null },

@@ -8,7 +8,7 @@
 // @ts-ignore - resolved at runtime from /embedpdf/embedpdf.js
 import EmbedPDF from "/embedpdf/embedpdf.js";
 
-import { viewerConfig } from "./pdfium-config";
+import { systemFontsReady, viewerConfig } from "./pdfium-config";
 import { initTablet } from "./pdfium-tablet";
 import { createToolbar, toolbarIcons } from "./pdfium-toolbar";
 import { attachPrefs } from "./pdfium-prefs";
@@ -270,6 +270,7 @@ async function openFile(id: string, { confirmed = false } = {}) {
     autoCheckForUpdate();
     const recovered = await recoveredBytes(id);
     if (recovered) bytes = recovered;
+    await systemFontsReady;
     await mount(id, bytes);
     setStatus("");
     if (recovered) {

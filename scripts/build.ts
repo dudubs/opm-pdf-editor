@@ -1,4 +1,4 @@
-import { cp, mkdir, rm } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
@@ -49,6 +49,36 @@ await cp(join(root, "node_modules", "@embedpdf", "snippet", "dist"), join(out, "
   filter: (src) => !/\.(pdf|html)$/.test(src) && !src.endsWith(".map"),
 });
 
+// 3b. Teach EmbedPDF's font mapper the installed system fonts (`fontFallback.systemFonts`, see
+// src/client/pdfium-config.ts): PDFium asks for a font by name, and stock EmbedPDF ignores the name and
+// hands over a fallback by charset. The worker's source is a single-quoted string inside this file, so the
+// injected code uses no single quotes, backslashes or newlines.
+await patchFile(join(out, "embedpdf"), /^worker-engine-.*\.js$/, [
+  [
+    "const result = this.findBestFontMatch(charset, weight, italic);",
+    "const result = this.systemFontMatch(face, weight, italic) ?? this.findBestFontMatch(charset, weight, italic);",
+  ],
+  [
+    "findBestFontMatch(charset, requestedWeight, requestedItalic) {",
+    // PDFium renames any "...Narrow" / "...Condensed" face it cannot place to its own substitute
+    // (LiberationSansNarrow in WASM, RobotoCondensed on Android), so the original name is gone by now. Such
+    // PDFs come from Windows, where PDFium asks for ArialNarrow instead: use that when it is installed.
+    "systemFontMatch(face, weight, italic) { " +
+      "const sys = this.fontConfig.systemFonts; if (!sys || !face) return null; " +
+      "const has = (k) => Object.prototype.hasOwnProperty.call(sys.index, k); " +
+      "let n = face.replace(/^[A-Z]{6}[+]/, \"\").toLowerCase().replace(/[^a-z0-9]/g, \"\"); " +
+      "if ((n === \"liberationsansnarrow\" || n === \"robotocondensed\") && has(\"arialnarrow\")) n = \"arialnarrow\"; " +
+      "const style = (weight >= 600 ? \"bold\" : \"\") + (italic ? \"italic\" : \"\"); " +
+      // An Arial variant that is not installed (Arial Unicode MS comes with old Office only): Windows
+      // substitutes plain Arial, whose Latin glyphs sit at the same numbers.
+      "const names = n.startsWith(\"arial\") && n !== \"arial\" ? [n, \"arial\"] : [n]; " +
+      "for (const key of names.flatMap((m) => style ? [m + style, m] : [m, m + \"regular\"])) { " +
+      "if (has(key)) return { url: sys.base + sys.index[key], matchedWeight: weight, matchedItalic: italic }; } " +
+      "return null; } " +
+      "findBestFontMatch(charset, requestedWeight, requestedItalic) {",
+  ],
+]);
+
 // 4. Fallback fonts for PDFium, served locally (EmbedPDF defaults to the jsDelivr CDN, which fails
 // offline and is blocked by the desktop CSP). Hebrew + Arabic + the Latin-script family (Cyrillic,
 // Greek, Vietnamese). CJK packs are 30-40 MB each and are deliberately not bundled.
@@ -62,3 +92,18 @@ await cp(join(fontsDir, "fonts-latin", "fonts"), join(out, "embedpdf", "fonts", 
 });
 
 console.log(`Build complete${desktop ? " (desktop)" : ""} ->`, out);
+
+/** Applies exact, each-once string replacements to the one file in `dir` matching `name`; fails the build otherwise. */
+async function patchFile(dir: string, name: RegExp, edits: [string, string][]) {
+  const files = (await readdir(dir)).filter((f) => name.test(f));
+  const file = files[0];
+  if (files.length !== 1 || !file) throw new Error(`patch: expected one ${name} in ${dir}, found ${files.length}`);
+  const path = join(dir, file);
+  let text = await readFile(path, "utf8");
+  for (const [from, to] of edits) {
+    const count = text.split(from).length - 1;
+    if (count !== 1) throw new Error(`patch: ${file} has ${count} copies of ${JSON.stringify(from)}`);
+    text = text.replace(from, () => to);
+  }
+  await writeFile(path, text);
+}
